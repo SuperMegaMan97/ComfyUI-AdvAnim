@@ -1,5 +1,10 @@
 # ComfyUI-AdvAnim
 
+<p align="center">
+  <img src="https://github.com/SuperMegaMan97/ComfyUI-AdvAnim/blob/main/icon.webp" alt="ComfyUI-TreeStyles icon" width="256" />
+</p>
+
+
 Advanced animation tools for ComfyUI. Remove backgrounds, preserve transparency,
 and export images and animations (with alpha) in AVIF, WebP, or WebM — directly from your workflow.
 
