@@ -157,7 +157,5 @@ class AdvWEBP:
         )
         print(f"[advWEBP] {summary}")
         descriptor = {"filename": output_path.name, "subfolder": "", "type": "output"}
-        ui = {"text": [summary], "images": [descriptor]}
-        if frame_count > 1:
-            ui["animated"] = (True,)
+        ui = {"text": [summary], "webp_preview": [descriptor]}
         return {"ui": ui, "result": (True,)}

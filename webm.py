@@ -404,8 +404,7 @@ class AdvWEBM:
         Copy the finished WebM into ComfyUI's temp area and return the
         animated-video preview descriptor used by the frontend.
 
-        ComfyUI's video preview is delivered through the `images` UI field
-        with `animated=(True,)`; the filename itself remains a .webm file.
+        The custom frontend preview plays the copied .webm file directly.
         """
         try:
             import folder_paths
@@ -564,9 +563,7 @@ class AdvWEBM:
 
         ui_payload = {"text": [message]}
         if preview_descriptor is not None:
-            # The ComfyUI frontend renders this WebM as an inline video preview
-            # beneath the node's input widgets (including Bit Depth).
-            ui_payload["images"] = [preview_descriptor]
-            ui_payload["animated"] = (True,)
+            # The shared DOM widget plays WebM without intrinsic-size constraints.
+            ui_payload["webm_preview"] = [preview_descriptor]
 
         return {"ui": ui_payload, "result": (True,)}

@@ -1,5 +1,6 @@
 """advAnim BGREM: RMBG-3.0 with sampled-frame segmentation and joint image/mask interpolation."""
 import inspect
+import re
 
 import numpy as np
 import torch
@@ -130,6 +131,107 @@ def _load_rmbg_components(diffusion_model, clip_name, vae_name):
     return model, clip, vae
 
 
+def _rmbg3_class(registry, display_names):
+    # The legacy mapping is preferred. Also accept the same RMBG-3.0 node
+    # if its registration/display name changes (never substitute RMBG-2/VRMBG).
+    cls = registry.get("AILab_RMBG3")
+    if cls is not None:
+        return cls
+    for key, candidate in registry.items():
+        names = (key, display_names.get(key, ""), getattr(candidate, "__name__", ""))
+        for name in names:
+            normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
+            if normalized in ("ailabrmbg3", "ailabrmbg30", "rmbg3", "rmbg30",
+                              "rmbg3rmbg", "rmbg30rmbg"):
+                return candidate
+    return None
+
+
+def _native_rmbg3(image, model, clip, vae, mask_blur, unload_model, steps):
+    """Use the same Fibo 2.0 RMBG weights through ComfyUI's native nodes."""
+    import nodes
+    import comfy.model_management as mm
+
+    registry = getattr(nodes, "NODE_CLASS_MAPPINGS", {}) or {}
+    encoder = registry.get("TextEncodeFibo2")
+    if encoder is None:
+        try:
+            from comfy_extras.nodes_fibo2 import TextEncodeFibo2 as encoder
+        except ImportError as exc:
+            raise RuntimeError(
+                "advAnim BGREM: Neither AILab_RMBG3 nor native TextEncodeFibo2 is available. "
+                "Check ComfyUI startup logs for the RMBG/Fibo import error."
+            ) from exc
+    print("[advAnim BGREM] AILab_RMBG3 unavailable; using native Fibo 2.0 matting.", flush=True)
+    prompt = ('{"edit_instruction": "Generate a detailed grayscale alpha matte. '
+              'Map the opaque foreground to white and the background to black. '
+              'Produce soft, anti-aliased grayscale gradients at the edges of the subject '
+              'to represent fine details and transparency."}')
+    masks = []
+    # Fibo's reference-image encoder expects a single source image; avoid
+    # treating unrelated animation frames as multiple edit references.
+    for frame in image[..., :3].split(1):
+        # The V3 Autogrow input is a dictionary when called directly, not
+        # the flattened image_1 key used in workflow JSON.
+        reference = frame.contiguous()
+        method = encoder.execute
+        kwargs = dict(clip=clip, vae=vae, prompt=prompt, negative_prompt="",
+                      width=0, height=0, batch_size=1)
+        if "images" in inspect.signature(method).parameters:
+            kwargs["images"] = {"image_1": reference}
+        else:
+            kwargs["image_1"] = reference
+        encoded = _unwrap(method(**kwargs))
+        if not isinstance(encoded, (tuple, list)) or len(encoded) < 3:
+            raise RuntimeError("advAnim BGREM: TextEncodeFibo2 did not return positive, negative and latent.")
+        conditioning, negative, latent = encoded[:3]
+        if not isinstance(latent, dict) or "samples" not in latent:
+            raise RuntimeError("advAnim BGREM: Unsupported TextEncodeFibo2 latent output.")
+        sampled = _first_output(
+            _call_legacy_node("KSampler", ("sample", "execute"),
+                              model=model, seed=0, steps=int(steps), cfg=1.0,
+                              sampler_name="euler", scheduler="simple",
+                              positive=conditioning, negative=negative,
+                              latent_image=latent, denoise=1.0),
+            "RMBG-3.0 KSampler",
+        )
+        decoded = _first_output(
+            _call_legacy_node("VAEDecode", ("decode", "execute"), vae=vae, samples=sampled),
+            "RMBG-3.0 VAE decode",
+        )
+        matte = decoded[..., 0].float().clamp(0, 1)
+        matte = F.interpolate(matte[:, None], size=image.shape[1:3],
+                              mode="bicubic", align_corners=False)[:, 0].clamp(0, 1)
+        radius = max(0, int(round(float(mask_blur))))
+        if radius:
+            # Separable Gaussian smoothing; keep border pixels replicated.
+            axis = torch.arange(-radius, radius + 1, device=matte.device, dtype=matte.dtype)
+            kernel = torch.exp(-0.5 * (axis / max(radius / 2.0, 0.5)) ** 2)
+            kernel = kernel / kernel.sum()
+            m = matte[:, None]
+            m = F.conv2d(F.pad(m, (radius, radius, 0, 0), mode="replicate"),
+                         kernel[None, None, None, :])
+            m = F.conv2d(F.pad(m, (0, 0, radius, radius), mode="replicate"),
+                         kernel[None, None, :, None])
+            matte = m[:, 0]
+        masks.append(matte.to(device=image.device, dtype=torch.float32))
+
+    if unload_model:
+        # Unload only the RMBG diffusion model, not the cached CLIP or VAE.
+        # If ComfyUI changes its internal ledger, leave offloading to ComfyUI.
+        loaded_models = getattr(mm, "current_loaded_models", None)
+        if isinstance(loaded_models, list):
+            for entry in list(loaded_models):
+                patcher = getattr(entry, "model", None)
+                if patcher is model or (patcher is not None and
+                        callable(getattr(patcher, "is_clone", None)) and patcher.is_clone(model)):
+                    if entry.model_unload():
+                        loaded_models.remove(entry)
+            if hasattr(mm, "soft_empty_cache"):
+                mm.soft_empty_cache()
+    return torch.cat(masks, dim=0)
+
+
 def _run_rmbg3(image, model, clip, vae, mask_blur, refine_foreground,
                unload_model, steps):
     try:
@@ -137,11 +239,10 @@ def _run_rmbg3(image, model, clip, vae, mask_blur, refine_foreground,
     except Exception as exc:
         raise RuntimeError("ComfyUI node registry is unavailable.") from exc
 
-    cls = (getattr(nodes, "NODE_CLASS_MAPPINGS", {}) or {}).get("AILab_RMBG3")
+    cls = _rmbg3_class(getattr(nodes, "NODE_CLASS_MAPPINGS", {}) or {},
+                       getattr(nodes, "NODE_DISPLAY_NAME_MAPPINGS", {}) or {})
     if cls is None:
-        raise RuntimeError(
-            "AILab_RMBG3 is unavailable. Install/update 1038lab/ComfyUI-RMBG."
-        )
+        return _native_rmbg3(image, model, clip, vae, mask_blur, unload_model, steps)
     instance = cls()
     method_name = getattr(cls, "FUNCTION", "process")
     method = getattr(instance, method_name, None)
