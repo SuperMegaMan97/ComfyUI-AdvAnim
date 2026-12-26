@@ -117,10 +117,13 @@ JPEG XL uses a PNG/APNG input preview (up to 768 pixels on its longest side) bec
   the selected image is previewed beneath the mode toggle. In both modes
   the preview fills the remaining node space and scales in both directions
   when the node is resized, without changing the image aspect ratio.
-  Outputs are named **Image**, **Mask** and
-  **+Prompt**, and retain the same slot indices/connections as Sequential's
-  **Image(s)**, **Mask(s)** and **+Prompt(s)**. Both modes read prompt metadata;
-  missing metadata produces an empty string. Switching modes remembers the
+  Outputs are named **Image**, **Mask**, **+Prompt** and **Filename**, and
+  retain the same slot indices/connections as Sequential's **Image(s)**,
+  **Mask(s)**, **+Prompt(s)** and **Filename(s)**. Both modes read prompt metadata;
+  missing metadata produces an empty string. The filename output is a STRING
+  containing the current image's basename without its final extension
+  (e.g. `Casual_Happy.avif` becomes `Casual_Happy`). Each Sequential job
+  outputs its own filename. Switching modes remembers the
   last directory and image during the current session.
 
 Both selectors support the up arrow for parent navigation and typing an

@@ -415,6 +415,7 @@ const MASK_GREEN = "#81c784";
 const MASK_SLOT = 1;
 const PROMPT_SLOT = 2;
 const PROMPT_NAME = "+Prompt(s)";
+const FILENAME_NAME = "Filename(s)";
 
 // Keep whole trailing directories where possible. Budget 20 path characters,
 // plus the ellipsis marker, to match the requested abbreviated path example.
@@ -475,6 +476,7 @@ function syncOutputs(node) {
         [sequential ? "Image(s)" : "Image", "IMAGE", IMAGE_BLUE],
         [sequential ? "Mask(s)" : "Mask", "MASK", MASK_GREEN],
         [sequential ? PROMPT_NAME : "+Prompt", "STRING", PROMPT_GRAY],
+        [sequential ? FILENAME_NAME : "Filename", "STRING", PROMPT_GRAY],
     ];
     for (const [i, [name, type, color]] of definitions.entries()) {
         if (!node.outputs[i] && typeof node.addOutput === "function") {

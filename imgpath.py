@@ -1,4 +1,4 @@
-"""Load naturally ordered still images, alpha-derived masks, and positive prompts."""
+"""Load naturally ordered still images, alpha-derived masks, positive prompts, and filenames."""
 import asyncio
 import io
 import json
@@ -711,16 +711,16 @@ class AdvLoadImagePath:
             }),
         }}
 
-    RETURN_TYPES = ("IMAGE", "MASK", "STRING")
-    RETURN_NAMES = ("Image(s)", "Mask(s)", "+Prompt(s)")
+    RETURN_TYPES = ("IMAGE", "MASK", "STRING", "STRING")
+    RETURN_NAMES = ("Image(s)", "Mask(s)", "+Prompt(s)", "Filename(s)")
     INPUT_IS_LIST = False
-    OUTPUT_IS_LIST = (False, False, False)
+    OUTPUT_IS_LIST = (False, False, False, False)
     FUNCTION = "load"
     CATEGORY = "advAnim"
     DESCRIPTION = (
         "Load still PNG, WebP, AVIF and JPEG XL files in natural filename order. "
-        "Sequential queues one entire workflow per image, mask and positive prompt. "
-        "Single loads one still image, its mask and positive prompt."
+        "Sequential queues one entire workflow per image, mask, positive prompt and filename. "
+        "Single loads one still image, its mask, positive prompt and filename without extension."
     )
 
     @classmethod
@@ -748,7 +748,7 @@ class AdvLoadImagePath:
         except Exception as exc:
             raise RuntimeError(f"Load Image: Failed to load {path.name}: {exc}") from exc
         print(f"[advAnim Load Image(s)] Loaded: {path.name}", flush=True)
-        return image, _alpha_mask(image), prompt if isinstance(prompt, str) else ""
+        return image, _alpha_mask(image), prompt if isinstance(prompt, str) else "", path.stem
 
 
 _register_path_browser()
