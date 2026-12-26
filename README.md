@@ -17,6 +17,7 @@ and export images and animations (with alpha) in AVIF, WebP, WebM, or JPEG XL â€
 | **advAnim WEBP** | Static and animated WebP with transparency, lossless and lossy compression. |
 | **advAnim JXL** | Static and animated JPEG XL with transparency, lossless and lossy encoding, and 8-bit or 16-bit precision. |
 | **advAnim WEBM** | VP9 WebM with transparency and optional Opus audio. |
+| **advAnim Load Image(s)** | Load still PNG, WebP, AVIF and JXL images with masks and prompts, one at a time or across a whole folder. |
 
 ## Installation
 
@@ -32,6 +33,7 @@ and export images and animations (with alpha) in AVIF, WebP, WebM, or JPEG XL â€
 | JXL | [libjxl](https://github.com/libjxl/libjxl) command-line tools (cjxl), with PNG/APNG input support. |
 | WEBP | Pillow with WebP support (normally included with ComfyUI). |
 | WEBM | [FFmpeg](https://ffmpeg.org/) with `libvpx-vp9`; `libopus` for audio. |
+| Load Image(s) | Pillow (WebP/AVIF support), or avifdec as an AVIF fallback. JPEG XL loading requires djxl; jxlinfo is recommended for recognizing animations before decoding. |
 | BGREM | [ComfyUI-RMBG](https://github.com/1038lab/ComfyUI-RMBG) or ComfyUI's native Fibo 2.0 nodes, plus built-in RIFE interpolation nodes. OpenCV is required for optional foreground refinement. |
 
 Python dependencies include PyTorch, NumPy, and Pillow, normally supplied by ComfyUI.
@@ -87,6 +89,88 @@ FFmpeg build; otherwise, use automatic or 8-bit mode. Odd dimensions are padded
 to even dimensions, and optional audio is padded or trimmed to match the video.
 
 JPEG XL uses a PNG/APNG input preview (up to 768 pixels on its longest side) because browser JPEG XL animation support varies. The preview is not a decoded quality comparison; the saved output is a real .jxl file.
+
+## Loading image folders
+
+**advAnim Load Image(s)** supports two modes:
+
+- **Sequential (default):** Click **Load Image Path** to select a directory on the
+  ComfyUI server. The current path is centered below the button; long paths show
+  the last complete components that fit within 20 path characters, plus an
+  ellipsis, with the full path on hover. The default is `./outputs` (ComfyUI's
+  configured output directory). Selecting a folder explicitly saves its exact
+  resolved path. The selector shows the number of supported image files directly
+  in the folder; subfolders are not scanned and animations are skipped. Press the normal Run button once with queue
+  count set to 1 and Auto Queue disabled. The extension snapshots eligible
+  still images in natural filename order, then submits one full workflow job
+  per image, waiting for the previous one to succeed. The counter is one-based
+  during execution, the current image appears in a preview beneath the toggle,
+  and the counter resets at completion, failure or interruption. The last
+  displayed image remains visible until a new sequence, mode or path is chosen. Path/mode controls are disabled while
+  the sequence runs. Repeated Run calls for the same active loader share its
+  existing queue response rather than starting a duplicate or throwing an error.
+- **Single:** Click **Load Image** to browse folders and the image-only
+  thumbnail grid. Click an image once to select it and close the picker.
+  Hover a thumbnail to see its filename. The selected filename is centered
+  beneath the button.
+  The original full path is available on hover. The counter is hidden and
+  the selected image is previewed beneath the mode toggle. In both modes
+  the preview fills the remaining node space and scales in both directions
+  when the node is resized, without changing the image aspect ratio.
+  Outputs are named **Image**, **Mask** and
+  **+Prompt**, and retain the same slot indices/connections as Sequential's
+  **Image(s)**, **Mask(s)** and **+Prompt(s)**. Both modes read prompt metadata;
+  missing metadata produces an empty string. Switching modes remembers the
+  last directory and image during the current session.
+
+Both selectors support the up arrow for parent navigation and typing an
+absolute or relative server path followed by Enter. The Single selector
+lists still-image candidates in a 168 Ã— 168 pixel thumbnail grid, with names
+shown on hover. Folder names remain visible for navigation.
+CPU-only PNG thumbnails are loaded lazily near the visible area and released
+when scrolled out of view. Preview requests never alter the workflow. JPEG XL candidates may be validated on selection
+if jxlinfo is not installed. Animations are rejected. If browsing is unavailable,
+type the path manually.
+
+The mask is derived from image transparency using ComfyUI Load Image's
+convention: transparent pixels are white, opaque pixels black, semi-transparent
+pixels intermediate gray. Images without alpha get a black, full-size mask.
+This does not run background removal or segmentation. PNG parameters,
+ComfyUI API prompt graphs, EXIF generation comments, and XMP metadata are
+supported. Alpha is retained in the image output; use RGB conversion if a
+downstream node requires it. Only still PNG, WebP, AVIF and JPEG XL files
+are loaded, with EXIF orientation applied. Animated files and videos are ignored
+in Sequential and rejected in Single.
+
+Pillow with AVIF support is preferred. Older installations may use
+`pillow-avif-plugin` or `avifdec`. Install libjxl command-line tools for JPEG XL
+loading and place `djxl` and preferably `jxlinfo` on PATH.
+`AVIFDEC`, `DJXL`, and `JXLINFO` can specify executable paths if needed.
+
+Keep the ComfyUI browser tab open until Sequential finishes. Keep the originating
+workflow selected for node preview updates on every subsequent image.
+Follow-up jobs retain the original queue mechanism, and refresh the originating
+canvas from execution outputs and completed job history. A temporary green
+outline follows running nodes on compatible classic canvas renderers.
+Intermediate sampler progress and newer Vue node highlights still depend on
+the ComfyUI frontend. Only one connected
+Sequential loader is supported per workflow; Single loaders may be used alongside
+it. Each job uses a frozen copy of the compiled prompt, including seed values
+and other settings. The submitted job's loader is set to Single with the individual
+image path, so continuation jobs cannot recursively start another sequence.
+The visible directory widget remains unchanged. Files generated after the snapshot
+are not included. ComfyUI can reuse independent cached nodes; models are not
+forcibly unloaded. Interrupt the active job to stop the sequence. If the browser
+closes, a submitted job can finish, but the remaining jobs will not be submitted.
+Direct API submissions must supply an individual file path; the loader no longer
+supports image batches.
+
+The internal node class and boolean input name `list_mode` are retained for
+saved workflows: true means Sequential and false now means Single. Existing
+Sequential workflows keep their connections. Previous Batch workflows must
+choose a file instead of a directory. Older prompt connections are migrated
+from output slot 1 to 2 by the frontend; API-only legacy workflows must adjust
+their indices manually.
 
 ## Background removal
 

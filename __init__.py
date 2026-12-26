@@ -3,6 +3,7 @@ from .avif import AdvAVIF
 from .webp import AdvWEBP
 from .jxl import AdvJXL
 from .bgrem import AdvAnimBGREM
+from .imgpath import AdvLoadImagePath
 
 NODE_CLASS_MAPPINGS = {
     "advAnim_WEBM": AdvWEBM,
@@ -10,6 +11,7 @@ NODE_CLASS_MAPPINGS = {
     "advAnim_WEBP": AdvWEBP,
     "advAnim_JXL": AdvJXL,
     "advAnim_BGREM": AdvAnimBGREM,
+    "advAnim_LoadImagePath": AdvLoadImagePath,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -18,6 +20,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "advAnim_WEBP": "advAnim WEBP",
     "advAnim_JXL": "advAnim JXL",
     "advAnim_BGREM": "advAnim BGREM",
+    "advAnim_LoadImagePath": "advAnim Load Image(s)",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
