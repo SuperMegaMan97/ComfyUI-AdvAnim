@@ -1,221 +1,113 @@
 # ComfyUI-AdvAnim
 
 <p align="center">
-  <img src="https://github.com/SuperMegaMan97/ComfyUI-AdvAnim/blob/main/icon.webp" alt="ComfyUI-TreeStyles icon" width="256" />
+  <img src="https://github.com/SuperMegaMan97/ComfyUI-AdvAnim/blob/main/icon.webp" alt="ComfyUI-AdvAnim icon" width="256" />
 </p>
 
-
 Advanced animation tools for ComfyUI. Remove backgrounds, preserve transparency,
-and export images and animations (with alpha) in AVIF, WebP, WebM, or JPEG XL — directly from your workflow.
+and export images and animations in AVIF, WebP, WebM, or JPEG XL — directly from your workflow.
 
 ## Nodes
 
 | Node | Description |
 | :--- | :--- |
-| **advAnim BGREM** | RMBG-3.0 background removal with RIFE frame interpolation and detail-preserving mask refinement. |
-| **advAnim AVIF** | Static and animated AVIF with transparency and 8-bit or 10-bit encoding. |
-| **advAnim WEBP** | Static and animated WebP with transparency, lossless and lossy compression. |
-| **advAnim JXL** | Static and animated JPEG XL with transparency, lossless and lossy encoding, and 8-bit or 16-bit precision. |
-| **advAnim WEBM** | VP9 WebM with transparency and optional Opus audio. |
-| **advAnim Load Image(s)** | Load still PNG, WebP, AVIF and JXL images with masks and prompts, one at a time or across a whole folder. |
-| **advAnim Counter** | Per-node integer counter with a collapsed-node title badge and queue-idle reset. |
-| **advAnim Frameskip** | Selectively decimate one frame range, or both ends of a wrapped range, in an IMAGE batch. |
+| **advAnim BGREM** | RMBG-3.0 background removal with RIFE interpolation and mask refinement. |
+| **advAnim AVIF** | Static/animated AVIF with alpha, 8- or 10-bit encoding. |
+| **advAnim WEBP** | Static/animated WebP with alpha, lossless or lossy. |
+| **advAnim JXL** | Static/animated JPEG XL with alpha, lossless or lossy, 8- or 16-bit. |
+| **advAnim WEBM** | VP9 WebM with alpha and optional Opus audio. |
+| **advAnim Load Image(s)** | Load still images, masks, prompts and filenames individually or sequentially. |
+| **advAnim Counter** | Per-node integer counter with queue-idle reset. |
+| **advAnim Frameskip** | Decimate selected ranges of an IMAGE batch. |
 
 ## Installation
 
-1. Clone or download this repository into `ComfyUI/custom_nodes/ComfyUI-AdvAnim/`.
-2. Install the dependencies for the nodes you intend to use.
+1. Clone or download into `ComfyUI/custom_nodes/ComfyUI-AdvAnim/`.
+2. Install the dependencies for your chosen nodes.
 3. Restart ComfyUI and refresh your browser.
 
-### Dependencies
-
-| Node | Requirements |
+| Node | Dependencies |
 | :--- | :--- |
-| AVIF | [libavif](https://github.com/AOMediaCodec/libavif), with `avifenc` supporting `-q` and `--qalpha`. |
-| JXL | [libjxl](https://github.com/libjxl/libjxl) command-line tools (cjxl), with PNG/APNG input support. |
-| WEBP | Pillow with WebP support (normally included with ComfyUI). |
-| WEBM | [FFmpeg](https://ffmpeg.org/) with `libvpx-vp9`; `libopus` for audio. |
-| Load Image(s) | Pillow (WebP/AVIF support), or avifdec as an AVIF fallback. JPEG XL loading requires djxl; jxlinfo is recommended for recognizing animations before decoding. |
-| BGREM | [ComfyUI-RMBG](https://github.com/1038lab/ComfyUI-RMBG) or ComfyUI's native Fibo 2.0 nodes, plus built-in RIFE interpolation nodes. OpenCV is required for optional foreground refinement. |
+| AVIF | [libavif](https://github.com/AOMediaCodec/libavif) (`avifenc` with `-q` and `--qalpha`). |
+| JXL | [libjxl](https://github.com/libjxl/libjxl) (`cjxl` with PNG/APNG support). |
+| WEBP | Pillow with WebP support. |
+| WEBM | [FFmpeg](https://ffmpeg.org/) with `libvpx-vp9` and `libopus` for audio. |
+| Load Image(s) | Pillow with WebP/AVIF support (or `avifdec`); `djxl` for JXL, preferably with `jxlinfo`. |
+| BGREM | [ComfyUI-RMBG](https://github.com/1038lab/ComfyUI-RMBG) or native Fibo 2.0 nodes, built-in RIFE nodes, OpenCV for optional refinement. |
 
-Python dependencies include PyTorch, NumPy, and Pillow, normally supplied by ComfyUI.
-`piexif` and `psutil` are optional.
-
-Make FFmpeg, avifenc, and cjxl available on your system's `PATH`, or set the
-`FFMPEG_BINARY`, `AVIFENC`, and `CJXL` environment variables to their executable paths.
-`FFPROBE_BINARY` can also be set to specify the optional FFmpeg verification tool.
+PyTorch, NumPy and Pillow are normally supplied by ComfyUI; `piexif` and
+`psutil` are optional. Put command-line tools on PATH or set their executable
+paths via `FFMPEG_BINARY`, `FFPROBE_BINARY`, `AVIFENC`, `AVIFDEC`, `CJXL`, `DJXL` and `JXLINFO`.
 
 > [!IMPORTANT]
-> When upgrading, remove the old plugin folder (including any folder named
-> `advAnim`) before installing the new version to avoid obsolete scripts or duplicate nodes.
+> Before upgrading, remove the old plugin folder (including any named `advAnim`)
+> to avoid duplicate nodes or obsolete scripts.
 
 ## Exporting animations
 
-Connect an `IMAGE` or image batch to one of the export nodes. Files are saved
-to the ComfyUI output directory with sequential filenames such as
-`animation-01.avif`, `animation-02.avif`, and so on.
+Connect an IMAGE or batch to an exporter. All four support alpha, inline
+previews, optional LoRA Manager-compatible METADATA, sequential output filenames
+(e.g. `animation-01.avif`), and a **Notify** Boolean after successful saving.
+Default FPS is **48**; bit depth defaults to automatic.
 
-All four exporters include inline previews and optional `METADATA` support
-for LoRA Manager-compatible generation parameters.
-
-Each exporter has a single Boolean output, **Notify**, which returns `True`
-after a successful save. Connect it to a notification or downstream control node.
-
-### Quality reference
-
-| Format | Quality range | Default | Direction |
-| :--- | :---: | :---: | :--- |
-| AVIF — color | 0–100 | 50 | Higher = better |
-| AVIF — alpha | 0–100 | 60 | Higher = better |
-| WebP | 0–100 | 80 | Higher = better (lossy) |
-| JPEG XL | 0–100 | 80 | Higher = better (lossy); 100 = lossless |
-| WebM | 0–63 | 30 | Lower = better |
-
-**Lossless WebP:** higher values increase compression effort, not image quality.
-All quality guides are available as hover tooltips.
-
-### Export settings
-
-All exporters default to **48 FPS** and automatic bit depth.
-
-| Format | Additional controls | Notes |
+| Format | Quality (default) | Other settings / notes |
 | :--- | :--- | :--- |
-| AVIF | Alpha quality, speed (default `8`) | Speed 0–10; higher is faster. Auto bit depth estimates input precision. |
-| WebP | Lossless (default `True`), speed (`Quality` or `Fast`) | WebP files are always 8-bit, regardless of input precision. |
-| JPEG XL | Lossless (default `True`), effort 3–9 (default `7`) | Auto selects 8- or 16-bit; higher effort is slower. |
-| WebM | Optional AUDIO | 0 CRF requests lossless VP9 encoding, but RGB-to-YUV conversion still applies. |
+| AVIF | 0–100 (50); alpha 0–100 (60) | Speed 0–10 (8); higher is faster. |
+| WebP | 0–100 (80) | Lossless by default; Quality/Fast speed; always 8-bit. |
+| JPEG XL | 0–100 (80) | Lossless by default; effort 3–9 (7); Auto 8/16-bit. |
+| WebM | CRF 0–63 (30) | Lower is better; optional AUDIO; CPU VP9. |
 
-AVIF, WebP and JPEG XL export a still image when given a single frame.
-WebM uses CPU-based VP9 encoding. Its 10-bit alpha mode requires a compatible
-FFmpeg build; otherwise, use automatic or 8-bit mode. Odd dimensions are padded
-to even dimensions, and optional audio is padded or trimmed to match the video.
+Higher quality is better except WebM; lossless WebP quality controls compression
+effort. JXL quality 100 is lossless. AVIF/WebP/JXL export stills for single-frame
+inputs. JXL previews show the PNG/APNG input, not decoded output quality.
+WebM pads odd dimensions and matches audio to video duration; CRF 0 still
+uses RGB-to-YUV conversion. 10-bit alpha requires a compatible FFmpeg build.
 
-JPEG XL uses a PNG/APNG input preview (up to 768 pixels on its longest side) because browser JPEG XL animation support varies. The preview is not a decoded quality comparison; the saved output is a real .jxl file.
+## Loading images
 
-## Loading image folders
+**advAnim Load Image(s)** accepts still PNG, WebP, AVIF and JPEG XL files.
 
-**advAnim Load Image(s)** supports two modes:
+- **Sequential (default):** Click **Load Image Path**, browse to a server folder
+  and select it. Confirm the number of viable still images with **OK**. The
+  default `./outputs` points to ComfyUI's configured output directory.
+  Subfolders and animations are excluded. Run once (queue count 1, Auto Queue
+  off) to snapshot eligible files in natural filename order and execute the
+  entire workflow once per image. The node displays the current image and
+  one-based counter; the counter resets when the sequence ends.
+- **Single:** Click **Load Image** and select a thumbnail in ascending,
+  case-insensitive natural filename order (0–9, A–Z). Hover for filenames.
+  The selected image appears in the node; the counter is hidden.
 
-- **Sequential (default):** Click **Load Image Path** to select a directory on the
-  ComfyUI server. The current path is centered below the button; long paths show
-  the last complete components that fit within 20 path characters, plus an
-  ellipsis, with the full path on hover. The default is `./outputs` (ComfyUI's
-  configured output directory). Selecting a folder explicitly saves its exact
-  resolved path. The selector shows the number of supported image files directly
-  in the folder; subfolders are not scanned and animations are skipped. Press the normal Run button once with queue
-  count set to 1 and Auto Queue disabled. The extension snapshots eligible
-  still images in natural filename order, then submits one full workflow job
-  per image, waiting for the previous one to succeed. The counter is one-based
-  during execution, the current image appears in a preview beneath the toggle,
-  and the counter resets at completion, failure or interruption. The last
-  displayed image remains visible until a new sequence, mode or path is chosen. Path/mode controls are disabled while
-  the sequence runs. Repeated Run calls for the same active loader share its
-  existing queue response rather than starting a duplicate or throwing an error.
-- **Single:** Click **Load Image** to browse folders and the image-only
-  thumbnail grid. Click an image once to select it and close the picker.
-  Hover a thumbnail to see its filename. The selected filename is centered
-  beneath the button.
-  The original full path is available on hover. The counter is hidden and
-  the selected image is previewed beneath the mode toggle. In both modes
-  the preview fills the remaining node space and scales in both directions
-  when the node is resized, without changing the image aspect ratio.
-  Outputs are named **Image**, **Mask**, **+Prompt** and **Filename**, and
-  retain the same slot indices/connections as Sequential's **Image(s)**,
-  **Mask(s)**, **+Prompt(s)** and **Filename(s)**. Both modes read prompt metadata;
-  missing metadata produces an empty string. The filename output is a STRING
-  containing the current image's basename without its final extension
-  (e.g. `Casual_Happy.avif` becomes `Casual_Happy`). Each Sequential job
-  outputs its own filename. Switching modes remembers the
-  last directory and image during the current session.
+Both pickers support parent navigation and typed server paths (Enter).
+Previews resize with the node; grid thumbnails are loaded lazily.
+Switching modes remembers the last folder and image for the current session.
+JXL candidates may require validation on selection without `jxlinfo`.
 
-Both selectors support the up arrow for parent navigation and typing an
-absolute or relative server path followed by Enter. The Single selector
-lists still-image candidates in a 168 × 168 pixel thumbnail grid, with names
-shown on hover. Folder names remain visible for navigation.
-CPU-only PNG thumbnails are loaded lazily near the visible area and released
-when scrolled out of view. Preview requests never alter the workflow. JPEG XL candidates may be validated on selection
-if jxlinfo is not installed. Animations are rejected. If browsing is unavailable,
-type the path manually.
+Outputs: **Image**, **Mask**, **+Prompt**, and **Filename** (plural labels
+in Sequential). Filename excludes the extension. The mask follows ComfyUI's
+alpha convention: white = transparent, black = opaque; RGB-only inputs
+get a black mask. Alpha is retained, EXIF orientation applied, and embedded
+PNG parameters, API prompt graphs, EXIF and XMP prompt metadata are read
+(empty string if missing).
 
-The mask is derived from image transparency using ComfyUI Load Image's
-convention: transparent pixels are white, opaque pixels black, semi-transparent
-pixels intermediate gray. Images without alpha get a black, full-size mask.
-This does not run background removal or segmentation. PNG parameters,
-ComfyUI API prompt graphs, EXIF generation comments, and XMP metadata are
-supported. Alpha is retained in the image output; use RGB conversion if a
-downstream node requires it. Only still PNG, WebP, AVIF and JPEG XL files
-are loaded, with EXIF orientation applied. Animated files and videos are ignored
-in Sequential and rejected in Single.
-
-Pillow with AVIF support is preferred. Older installations may use
-`pillow-avif-plugin` or `avifdec`. Install libjxl command-line tools for JPEG XL
-loading and place `djxl` and preferably `jxlinfo` on PATH.
-`AVIFDEC`, `DJXL`, and `JXLINFO` can specify executable paths if needed.
-
-Keep the ComfyUI browser tab open until Sequential finishes. Keep the originating
-workflow selected for node preview updates on every subsequent image.
-Follow-up jobs retain the original queue mechanism, and refresh the originating
-canvas from execution outputs and completed job history. A temporary green
-outline follows running nodes on compatible classic canvas renderers.
-Intermediate sampler progress and newer Vue node highlights still depend on
-the ComfyUI frontend. Only one connected
-Sequential loader is supported per workflow; Single loaders may be used alongside
-it. Each job uses a frozen copy of the compiled prompt, including seed values
-and other settings. The submitted job's loader is set to Single with the individual
-image path, so continuation jobs cannot recursively start another sequence.
-The visible directory widget remains unchanged. Files generated after the snapshot
-are not included. ComfyUI can reuse independent cached nodes; models are not
-forcibly unloaded. Interrupt the active job to stop the sequence. If the browser
-closes, a submitted job can finish, but the remaining jobs will not be submitted.
-Direct API submissions must supply an individual file path; the loader no longer
-supports image batches.
-
-The internal node class and boolean input name `list_mode` are retained for
-saved workflows: true means Sequential and false now means Single. Existing
-Sequential workflows keep their connections. Previous Batch workflows must
-choose a file instead of a directory. Older prompt connections are migrated
-from output slot 1 to 2 by the frontend; API-only legacy workflows must adjust
-their indices manually.
-
-
-## advAnim Counter
-
-**advAnim Counter** outputs an integer that starts at `Start Number` (default
-`0`) and increments once each time the node executes. Its current value is
-shown as a compact gray `#` badge in the node title, so it remains visible
-when the node is collapsed. Each Counter node maintains its own value. The
-backend and title badge reset to the configured start number after the ComfyUI
-queue has remained idle.
-
-## advAnim Frameskip
-
-**advAnim Frameskip** takes and returns a ComfyUI `IMAGE` batch. It passes
-frames unchanged outside the selected interval and keeps every Nth frame
-inside it. `Start Frame` defaults to `0`, `End Frame` to `100`, and
-`Frameskip` to `2`. Frame ranges use an end-exclusive boundary.
-
-When Start Frame is lower than End Frame, only `[Start Frame, End Frame)` is
-decimated. When Start Frame is greater than End Frame, the range wraps: the
-leading `[0, End Frame)` and trailing `[Start Frame, frame count)` sections
-are decimated independently, while the middle is passed through unchanged.
-A Frameskip value of `1` passes every frame. The node uses tensor indexing
-and does not modify the input batch.
+> [!IMPORTANT]
+> Sequential requires one connected Sequential loader per workflow. Keep
+> the browser open and originating workflow selected for live previews.
+> Each job uses the original compiled settings/seeds; new files aren't
+> added mid-sequence. Interrupt to stop. Direct API jobs require individual
+> file paths. Legacy Batch workflows must select a file instead; API-only
+> legacy prompt connections need output slot 2 instead of slot 1.
 
 ## Background removal
 
-**advAnim BGREM** combines RMBG-3.0 segmentation and RIFE interpolation in one node.
-
-It processes selected anchor frames in batches of four, interpolates both RGB
-and alpha between the anchors, and returns a single RGBA `IMAGE` batch ready
-for export. Mask tightening helps preserve fine hair and line-art details.
-
-If the external RMBG-3.0 node is missing from the registry, BGREM falls back to ComfyUI’s native Fibo 2.0 encoder, sampler and VAE decoder with the same selected models. This fallback may have slight mask differences and processes references individually.
+**advAnim BGREM** combines RMBG-3.0 segmentation (anchor frames in batches of
+four), RGB/alpha RIFE interpolation, and detail-preserving mask refinement.
+If ComfyUI-RMBG is absent, native Fibo 2.0 provides a fallback with potentially
+slightly different masks.
 
 ### Models
 
-Place the models in their respective ComfyUI model directories.
-
-| Model | Default filename | Directory under `ComfyUI/models/` |
+| Model | Default filename | Under `ComfyUI/models/` |
 | :--- | :--- | :--- |
 | RMBG-3.0 | `rmbg-3.0-bf16.safetensors` | `diffusion_models/` |
 | Fibo2 CLIP | `qwen3vl_4b_fp8_scaled.safetensors` | `text_encoders/` |
@@ -226,24 +118,27 @@ Place the models in their respective ComfyUI model directories.
 
 | Setting | Default | Description |
 | :--- | :---: | :--- |
-| Frameskip | 2 | Process every Nth source frame with RMBG; interpolate the gaps. |
-| Multiplier | 1 | Interpolation multiplier for the original frame sequence. |
+| Frameskip | 2 | Segment every Nth frame; interpolate gaps. |
+| Multiplier | 1 | Interpolation multiplier. |
 | Blur | 1 | Soften mask edges. |
-| Tighten | 1.1 | Detail-preserving mask erosion; 0 disables tightening. |
-| Refine | False | Improve foreground color estimation. |
-| Unload | False | Unload the RMBG diffusion model after segmentation. |
-| Steps | 1 | RMBG-3.0 sampling steps. |
-
-| Frameskip | Multiplier | Result |
-| :---: | :---: | :--- |
-| 1 | 1 | Process every frame; preserve the original frame count. |
-| 2 | 1 | Process approximately half the frames; preserve the original frame count. |
-| 2 | 2 | Process approximately half the frames; nearly double the frame count. |
+| Tighten | 1.1 | Detail-preserving erosion; 0 disables. |
+| Refine | False | Improve foreground colors. |
+| Unload | False | Unload RMBG after segmentation. |
+| Steps | 1 | Sampling steps. |
 
 > [!TIP]
-> Start with Frameskip **2** and Multiplier **1** for efficient background
-> removal without changing the number of frames. Set the export FPS to match
-> your intended playback rate.
+> Frameskip **2**, Multiplier **1** processes roughly half the frames while
+> preserving frame count. Frameskip **1**, Multiplier **1** processes all frames;
+> Multiplier **2** nearly doubles the frame count. Match export FPS to playback.
+> Input/output must fit in memory; RIFE loads only when required.
 
-The output and original input must still fit in available memory. RIFE is loaded
-only when interpolation is required.
+## Utilities
+
+**advAnim Counter:** Outputs an integer starting at Start Number (default 0),
+increments per execution, and displays a compact title badge even when
+collapsed. Each node resets independently after the queue becomes idle.
+
+**advAnim Frameskip:** Keeps every Nth frame inside the selected end-exclusive
+range (defaults: Start 0, End 100, Frameskip 2). If Start exceeds End,
+decimates the leading and trailing ranges independently, preserving the
+middle. Frameskip 1 passes all frames.

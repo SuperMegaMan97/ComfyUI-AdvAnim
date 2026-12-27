@@ -53,7 +53,7 @@ def _natural_key(path):
     return parts, path.name.casefold(), path.name
 
 
-def _files(value):
+def _files(value, allow_empty=False):
     directory = _directory(value)
     if directory.is_file():
         if directory.suffix.lower() not in EXTENSIONS:
@@ -64,7 +64,7 @@ def _files(value):
     files = sorted((p for p in directory.iterdir()
                     if p.is_file() and not p.name.startswith(".")
                     and p.suffix.lower() in EXTENSIONS), key=_natural_key)
-    if not files:
+    if not files and not allow_empty:
         raise RuntimeError(
             f"Load Image Path: No PNG, WebP, AVIF or JXL files directly in {directory}. "
             "Check the selected server folder; subfolders are not scanned.")
@@ -178,7 +178,7 @@ def _register_path_browser():
             value = _request_path(body)
             if value is None:
                 return web.json_response({"error": "Invalid image path."}, status=400)
-            result = await asyncio.to_thread(_snapshot, value)
+            result = await asyncio.to_thread(_snapshot, value, body.get("allow_empty") is True)
             return web.json_response(result)
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -673,10 +673,10 @@ def _is_still(path):
         return not _animated(image)
 
 
-def _snapshot(value):
+def _snapshot(value, allow_empty=False):
     files = []
     skipped = 0
-    for path in _files(value):
+    for path in _files(value, allow_empty=allow_empty):
         try:
             if not _is_still(path):
                 skipped += 1
@@ -684,7 +684,7 @@ def _snapshot(value):
         except Exception as exc:
             raise RuntimeError(f"Unable to inspect {path.name}: {exc}") from exc
         files.append({"path": str(path.absolute()), "name": path.name})
-    if not files:
+    if not files and not allow_empty:
         raise RuntimeError("Load Image Path: No still images found (animations were skipped).")
     return {"files": files, "skipped": skipped}
 

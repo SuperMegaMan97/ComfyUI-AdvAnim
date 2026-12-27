@@ -5,6 +5,13 @@ const DEFAULT_PATH = "./outputs";
 const PICKER_TILE_SIZE = 168;
 const PICKER_THUMB_SIZE = 384;
 const NODE_THUMB_SIZE = 768;
+// Sort thumbnails by filename, not thumbnail completion order or locale.
+const imageNameCollator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+function compareImageNames(a, b) {
+    return imageNameCollator.compare(a.name, b.name) ||
+        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
 const isSequential = (value) => value !== false && value !== "false" && value !== 0;
 
 function jsonPost(body, signal) {
@@ -120,6 +127,7 @@ function editPath(current, onSave, single = false) {
     Object.assign(list.style, {
         display: single ? "grid" : "flex", flexDirection: "column",
         gridTemplateColumns: single ? `repeat(auto-fill, minmax(min(100%, ${PICKER_TILE_SIZE + 12}px), 1fr))` : "",
+        gridAutoFlow: single ? "row" : "", direction: single ? "ltr" : "",
         alignContent: single ? "start" : "", gap: single ? "6px" : "3px",
         height: single ? "min(560px, 65vh)" : "min(320px, 45vh)",
         overflowY: "auto", margin: "12px 0 8px",
@@ -332,7 +340,7 @@ function editPath(current, onSave, single = false) {
                 list.appendChild(entry);
             };
             for (const dir of data.directories) addEntry(dir, true);
-            if (single) for (const image of data.images ?? []) addEntry(image, false);
+            if (single) for (const image of [...(data.images ?? [])].sort(compareImageNames)) addEntry(image, false);
             message(single ? (data.images?.length ? "Choose an image or open a subfolder." :
                 "No supported still images in this folder.")
                 : (Number.isInteger(data.candidate_count)
@@ -371,25 +379,87 @@ function editPath(current, onSave, single = false) {
     input.addEventListener("input", () => {
         accept.disabled = false;
     });
+    let counting = false;
     accept.addEventListener("click", async () => {
-        if (single) return;
+        if (single || counting) return;
         if (!input.value.trim()) return;
+        counting = true;
         if (!manual && (!selected || selected.path !== input.value.trim())) {
             const ok = await navigate(input.value);
-            if (!ok || closed) return;
+            if (!ok || closed || !dialog.open) {
+                counting = false;
+                return;
+            }
         }
+        let path;
         if (manual) {
-            onSave(input.value.trim());
+            path = input.value.trim();
         } else if (selected) {
-            if (selected.kind !== "directory") return;
+            if (selected.kind !== "directory") {
+                counting = false;
+                return;
+            }
             // Persist the actual folder confirmed by the server. The initial
             // untouched default remains "./outputs", but an explicit selection
             // must never silently resolve to a different configured output.
-            onSave(selected.path);
+            path = selected.path;
         } else {
+            counting = false;
             return;
         }
-        dialog.close();
+
+        // Ask the same still-image inspector used by Sequential Run, not
+        // the browser's extension-only candidate count. Do not freeze the
+        // actual queue snapshot here: Run still checks the folder afresh.
+        accept.disabled = input.disabled = up.disabled = true;
+        list.inert = true;
+        message("Checking viable images…");
+        const request = typeof AbortController === "function" ? new AbortController() : null;
+        browseRequest = request;
+        let countMessage;
+        try {
+            const response = await api.fetchApi("/advanim/image_path/snapshot",
+                jsonPost({ path, allow_empty: true }, request?.signal));
+            const data = await response.json();
+            if (!response.ok || !Array.isArray(data.files)) {
+                throw new Error(data?.error || "Unable to count viable images.");
+            }
+            const count = data.files.length;
+            countMessage = count + " viable image" + (count === 1 ? "" : "s") + " loaded.";
+        } catch (error) {
+            if (closed || !dialog.open) return;
+            if (!manual) {
+                message(error.message || "Unable to count viable images.");
+                counting = false;
+                accept.disabled = input.disabled = false;
+                up.disabled = !selected?.parent;
+                list.inert = false;
+                return;
+            }
+            // Keep the existing manual-path fallback on older backends.
+            countMessage = "Image path loaded. Viable image count unavailable.";
+        } finally {
+            if (browseRequest === request) browseRequest = null;
+        }
+        if (closed || !dialog.open) return;
+        onSave(path);
+
+        // Replace the picker with its confirmation window, reusing exactly
+        // the same button class, hover/press/focus effects and backdrop.
+        clearPickerPreviews();
+        dialog.style.width = "min(420px, 90vw)";
+        heading.textContent = countMessage;
+        heading.style.textAlign = "center";
+        heading.setAttribute("role", "status");
+        const ok = document.createElement("button");
+        ok.type = "button";
+        ok.className = "advanim-folder-button advanim-folder-accept";
+        ok.textContent = "OK";
+        ok.addEventListener("click", () => dialog.close());
+        controls.replaceChildren(ok);
+        controls.style.justifyContent = "center";
+        dialog.replaceChildren(heading, controls, styles);
+        ok.focus();
     });
     dialog.addEventListener("close", () => {
         closed = true;
