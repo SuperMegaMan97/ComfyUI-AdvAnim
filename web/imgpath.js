@@ -562,6 +562,14 @@ const outputClasses = new Set();
 const activeSequences = new Map();
 const snooze = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function notifyCounterSequence(active, key) {
+    // Let advAnim Counter defer its queue-idle reset across the small gaps
+    // between sequential image jobs, when ComfyUI's pending queue is empty.
+    window.dispatchEvent(new CustomEvent("advanim:sequential-state", {
+        detail: { active: !!active, key: String(key) },
+    }));
+}
+
 function sequenceNodes(output, options) {
     if (!output || typeof output !== "object") return [];
     const keys = Object.keys(output);
@@ -824,11 +832,13 @@ function installSequenceQueue() {
         const root = app.rootGraph ?? app.graph;
         const state = { display: findExecutionNode(root, id)?._advAnimSequenceDisplay, acceptance: null };
         activeSequences.set(key, state);
+        notifyCounterSequence(true, key);
         const update = (count, name = "", running = true, file = "") =>
             state.display?.(count, name, running, file);
         function reset() {
             if (activeSequences.get(key) !== state) return;
             activeSequences.delete(key);
+            notifyCounterSequence(false, key);
             update(0, "", false);
         }
         async function start() {

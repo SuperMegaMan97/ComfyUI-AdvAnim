@@ -18,6 +18,8 @@ and export images and animations (with alpha) in AVIF, WebP, WebM, or JPEG XL â€
 | **advAnim JXL** | Static and animated JPEG XL with transparency, lossless and lossy encoding, and 8-bit or 16-bit precision. |
 | **advAnim WEBM** | VP9 WebM with transparency and optional Opus audio. |
 | **advAnim Load Image(s)** | Load still PNG, WebP, AVIF and JXL images with masks and prompts, one at a time or across a whole folder. |
+| **advAnim Counter** | Per-node integer counter with a collapsed-node title badge and queue-idle reset. |
+| **advAnim Frameskip** | Selectively decimate one frame range, or both ends of a wrapped range, in an IMAGE batch. |
 
 ## Installation
 
@@ -174,6 +176,30 @@ Sequential workflows keep their connections. Previous Batch workflows must
 choose a file instead of a directory. Older prompt connections are migrated
 from output slot 1 to 2 by the frontend; API-only legacy workflows must adjust
 their indices manually.
+
+
+## advAnim Counter
+
+**advAnim Counter** outputs an integer that starts at `Start Number` (default
+`0`) and increments once each time the node executes. Its current value is
+shown as a compact gray `#` badge in the node title, so it remains visible
+when the node is collapsed. Each Counter node maintains its own value. The
+backend and title badge reset to the configured start number after the ComfyUI
+queue has remained idle.
+
+## advAnim Frameskip
+
+**advAnim Frameskip** takes and returns a ComfyUI `IMAGE` batch. It passes
+frames unchanged outside the selected interval and keeps every Nth frame
+inside it. `Start Frame` defaults to `0`, `End Frame` to `100`, and
+`Frameskip` to `2`. Frame ranges use an end-exclusive boundary.
+
+When Start Frame is lower than End Frame, only `[Start Frame, End Frame)` is
+decimated. When Start Frame is greater than End Frame, the range wraps: the
+leading `[0, End Frame)` and trailing `[Start Frame, frame count)` sections
+are decimated independently, while the middle is passed through unchanged.
+A Frameskip value of `1` passes every frame. The node uses tensor indexing
+and does not modify the input batch.
 
 ## Background removal
 
