@@ -4,6 +4,7 @@ import { api } from "../../scripts/api.js";
 // Keep the original script filename so upgrades do not leave a second AVIF
 // extension behind. All exporters now share one size-independent DOM widget.
 const previews = {
+    advAnim_PreviewAnim: { label: "Animation", key: "anim_preview", dynamic: true },
     advAnim_AVIF: { label: "AVIF", key: "avif_preview" },
     advAnim_WEBP: { label: "WebP", key: "webp_preview" },
     advAnim_WEBM: { label: "WebM", key: "webm_preview", video: true },
@@ -38,28 +39,7 @@ app.registerExtension({
                 backgroundPosition: "0 0,0 8px,8px -8px,-8px 0",
             });
 
-            const media = document.createElement(config.video ? "video" : "img");
-            if (config.video) {
-                media.controls = true;
-                media.autoplay = true;
-                media.loop = true;
-                media.muted = true;
-                media.playsInline = true;
-            } else {
-                media.alt = config.label + " preview";
-                media.draggable = false;
-            }
-            // Absolute positioning removes the intrinsic image/video dimensions
-            // from the parent's size calculation. Only ComfyUI's allocated
-            // widget rectangle controls the preview, even after loading.
-            Object.assign(media.style, {
-                position: "absolute", inset: "0", width: "100%", height: "100%",
-                minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
-                objectFit: "contain", imageRendering: "auto", display: "none",
-            });
-            root.appendChild(media);
-            this._advAnimPreview = media;
-
+            this._advAnimPreview = root;
             const widget = this.addDOMWidget(config.label + " Preview", "div", root, {
                 serialize: false,
                 hideOnZoom: false,
@@ -75,18 +55,31 @@ app.registerExtension({
         const originalExecuted = nodeType.prototype.onExecuted;
         nodeType.prototype.onExecuted = function (message) {
             const result = originalExecuted?.apply(this, arguments);
-            const media = this._advAnimPreview;
-            if (!media) return result;
+            const root = this._advAnimPreview;
+            if (!root) return result;
+            const previous = root.firstElementChild;
+            if (previous) {
+                previous.removeAttribute("src");
+                previous.load?.();
+                previous.remove();
+            }
 
             const raw = message?.[config.key];
             const descriptor = Array.isArray(raw) ? raw[0] : raw;
-            if (!descriptor?.filename) {
-                media.removeAttribute("src");
-                if (config.video) media.load();
-                media.style.display = "none";
-                return result;
+            if (!descriptor?.filename) return result;
+            const video = config.dynamic ? descriptor.video : config.video;
+            const media = document.createElement(video ? "video" : "img");
+            if (video) {
+                media.controls = media.autoplay = media.loop = media.muted = media.playsInline = true;
+            } else {
+                media.alt = config.label + " preview";
+                media.draggable = false;
             }
-
+            Object.assign(media.style, {
+                position: "absolute", inset: "0", width: "100%", height: "100%",
+                minWidth: "0", minHeight: "0", objectFit: "contain",
+            });
+            root.appendChild(media);
             const params = new URLSearchParams({
                 filename: descriptor.filename,
                 subfolder: descriptor.subfolder || "",

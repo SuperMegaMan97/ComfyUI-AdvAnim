@@ -8,10 +8,10 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import torch
 from PIL import Image, features
 
-from .common import cpu_threads, normalize_image_batch, output_directory, select_image_depth
+from .common import (cpu_threads, fps_input, normalize_image_batch, output_directory,
+                     save_result, select_image_depth)
 from .metadata import exif_bytes, metadata_payload, xmp_packet
 from .naming import numbered_output_path
 
@@ -32,7 +32,7 @@ class AdvWEBP:
                      "tooltip": "0–100: higher means better lossy quality. "
                                 "For lossless, higher values increase compression effort, not image quality."},
                 ),
-                "fps": ("INT", {"default": 48, "min": 1, "max": 240, "step": 1}),
+                "fps": fps_input(),
                 "speed": (["Quality", "Fast"], {"default": "Quality"}),
                 "bit_depth": (
                     ["auto", "8-bit", "10-bit"],
@@ -52,31 +52,21 @@ class AdvWEBP:
     OUTPUT_NODE = True
 
     @staticmethod
-    def _detect_depth(images):
-        # IMAGE has no source bit-depth metadata. This reports whether values
-        # contain precision beyond an 8-bit grid; it is not authoritative.
-        # Bound temporary memory for long animations.
-        for start in range(0, images.shape[0], 4):
-            scaled = images[start:start + 4].detach() * 255.0
-            if torch.any(torch.abs(scaled - scaled.round()) > 1e-4):
-                return 10
-        return 8
-
-    @staticmethod
     def _to_pil(frame):
-        arr = frame.detach().to(device="cpu", dtype=torch.float32).numpy()
-        arr = np.rint(arr * 255.0).astype(np.uint8)
+        arr = np.rint(frame.numpy() * 255.0).astype(np.uint8)
         if arr.shape[-1] == 1:
             return Image.fromarray(arr[..., 0])
         return Image.fromarray(arr)
 
     @staticmethod
     def _convert_frames(batch):
-        # Transfer the batch once, then parallelize lightweight PIL conversion.
-        cpu_batch = batch.detach().to(device="cpu", dtype=torch.float32).contiguous()
-        workers = max(1, min(cpu_threads(), int(cpu_batch.shape[0])))
+        # Keep CPU transfers bounded for long GPU batches.
+        workers = min(4, cpu_threads(), len(batch))
+        frames = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            return list(pool.map(AdvWEBP._to_pil, cpu_batch.unbind(0)))
+            for chunk in batch.split(workers):
+                frames.extend(pool.map(AdvWEBP._to_pil, chunk.cpu().unbind()))
+        return frames
 
     def save(self, images, filename_prefix="advWEBP", lossless=True, quality=80,
              fps=48, speed="Quality", bit_depth="auto", metadata=None):
@@ -95,13 +85,14 @@ class AdvWEBP:
             raise RuntimeError(f"advWEBP: Unknown speed mode: {speed}")
         batch = normalize_image_batch(images, (1, 3, 4), "advWEBP")
         frame_count, height, width, channels = map(int, batch.shape)
-        input_depth = select_image_depth(bit_depth, lambda: self._detect_depth(batch), "advWEBP")
+        input_depth = select_image_depth(bit_depth, batch, "advWEBP")
 
         # libwebp's Pillow API has no GPU encoder or exposed thread-count knob.
         # method=6 is the highest-effort compression setting; method=1 is a
         # deliberately quicker compromise. Frame-to-PIL conversion is parallel.
         method = 6 if speed == "Quality" else 1
         pil_frames = self._convert_frames(batch)
+        del batch
         output_dir = output_directory()
         prefix = filename_prefix or "advWEBP"
 
@@ -135,10 +126,7 @@ class AdvWEBP:
                     raise RuntimeError("advWEBP: Encoder did not create a WebP file.")
                 os.replace(temp_path, output_path)
             finally:
-                try:
-                    temp_path.unlink()
-                except FileNotFoundError:
-                    pass
+                temp_path.unlink(missing_ok=True)
 
         alpha_label = "RGBA input" if channels == 4 else "opaque input"
         mode_label = "Animated" if frame_count > 1 else "Static"
@@ -156,6 +144,4 @@ class AdvWEBP:
             f"{speed} (method {method}) | {precision_note} | {alpha_label}{metadata_note}"
         )
         print(f"[advWEBP] {summary}")
-        descriptor = {"filename": output_path.name, "subfolder": "", "type": "output"}
-        ui = {"text": [summary], "webp_preview": [descriptor]}
-        return {"ui": ui, "result": (True,)}
+        return save_result(output_path, summary)

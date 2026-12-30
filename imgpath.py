@@ -71,13 +71,18 @@ def _files(value, allow_empty=False):
     return files
 
 
-def _browse_path(value, include_images=False):
+def _browse_path(value, include_images=False, animation=False):
     """Browse directories and optionally candidate still images without modifying them."""
+    from .animation import EXTENSIONS as ANIM_EXTENSIONS, is_animation
+    extensions = ANIM_EXTENSIONS if animation else EXTENSIONS
+    accepts = is_animation if animation else _is_still
     path = _directory(value)
     if path.is_file():
-        if path.suffix.lower() not in EXTENSIONS:
+        if animation and not accepts(path):
+            raise ValueError("Select a supported animation.")
+        if path.suffix.lower() not in extensions:
             raise ValueError("Select a directory or a supported still-image file.")
-        if include_images and not _is_still(path):
+        if include_images and not animation and not _is_still(path):
             raise ValueError("Animations are not accepted. Select a still image.")
         return {"path": str(path), "parent": str(path.parent), "directories": [],
                 "images": [], "kind": "file", "is_output": False}
@@ -96,7 +101,7 @@ def _browse_path(value, include_images=False):
                 candidate = Path(entry.path)
                 if entry.is_dir():
                     children.append(candidate)
-                elif entry.is_file() and candidate.suffix.lower() in EXTENSIONS:
+                elif entry.is_file() and candidate.suffix.lower() in extensions:
                     candidate_count += 1
                     if not include_images:
                         continue
@@ -108,7 +113,7 @@ def _browse_path(value, include_images=False):
                         if not has_jxl_info:
                             images.append(candidate)
                             continue
-                    if _is_still(candidate):
+                    if accepts(candidate):
                         images.append(candidate)
             except (OSError, ValueError, RuntimeError):
                 continue
@@ -157,7 +162,9 @@ def _register_path_browser():
             value = _request_path(body)
             if value is None:
                 return web.json_response({"error": "Invalid directory path."}, status=400)
-            result = await asyncio.to_thread(_browse_path, value, body.get("include_images") is True)
+            animation = body.get("animation") is True
+            result = await asyncio.to_thread(_browse_path, value,
+                                             animation or body.get("include_images") is True, animation)
             return web.json_response(result)
         except FileNotFoundError:
             return web.json_response({"error": "Folder does not exist."}, status=404)
@@ -185,7 +192,7 @@ def _register_path_browser():
 
     @server.routes.post("/advanim/image_path/thumbnail")
     async def thumbnail(request):
-        # Only decoded still-image thumbnails are returned, never original
+        # Only decoded thumbnails are returned, never original
         # bytes, metadata or arbitrary files. Use same-origin JSON POST.
         if request.content_type != "application/json":
             return web.json_response({"error": "Expected JSON."}, status=415)
@@ -204,7 +211,7 @@ def _register_path_browser():
                     transport = request.transport
                     if transport is None or transport.is_closing():
                         return web.Response(status=499)
-                data = await asyncio.to_thread(_thumbnail, value, size)
+                data = await asyncio.to_thread(_thumbnail, value, size, body.get("animation") is True)
             return web.Response(body=data, content_type="image/png",
                                 headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         except (OSError, ValueError, RuntimeError, _AnimatedImage, Image.DecompressionBombError):
@@ -610,26 +617,31 @@ def _load_still(path, prompt_enabled, reader=_pixels):
         return reader(image, prompt_enabled)
 
 
-def _thumbnail(value, size=384):
+def _thumbnail(value, size=384, animation=False):
     path = _directory(value)
+    if animation:
+        from .animation import first_frame
+        with _THUMBNAIL_LOCK:
+            return render_thumbnail(first_frame(path), size)
     if not path.is_file() or path.suffix.lower() not in EXTENSIONS:
         raise ValueError("Select a supported still image.")
 
     def render(image, _):
         _require_still(image)
-        # Resize before making a separate oriented/converted copy. EXIF
-        # transpose can swap dimensions but preserves the bounded square.
-        image.thumbnail((size, size), Image.Resampling.LANCZOS)
-        oriented = ImageOps.exif_transpose(image)
-        converted = oriented.convert(_color_mode(oriented))
-        converted.info.clear()  # Do not include prompt, EXIF or other metadata.
-        buffer = io.BytesIO()
-        converted.save(buffer, format="PNG")
-        return buffer.getvalue(), ""
+        return render_thumbnail(image, size), ""
 
     with _THUMBNAIL_LOCK:
         data, _ = _load_still(path, False, render)
         return data
+
+
+def render_thumbnail(image, size):
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    converted = ImageOps.exif_transpose(image).convert(_color_mode(image))
+    converted.info.clear()
+    buffer = io.BytesIO()
+    converted.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _is_still(path):
@@ -694,7 +706,7 @@ def _alpha_mask(image):
     # Match ComfyUI Load Image: transparent is white, opaque is black.
     # RGB-only images get a full-size empty mask.
     return (1.0 - image[..., 3]) if channels == 4 else torch.zeros(
-        (1, height, width), dtype=torch.float32, device="cpu")
+        (image.shape[0], height, width), dtype=torch.float32, device="cpu")
 
 
 class AdvLoadImagePath:

@@ -21,7 +21,8 @@ function jsonPost(body, signal) {
     };
 }
 
-function imageFilePath(value) {
+function imageFilePath(value, animation) {
+    if (animation) return /\.(?:webp|avif|webm|mp4|mkv|mov)$/i.test(String(value ?? ""));
     return /\.(?:png|webp|avif|jxl)$/i.test(String(value ?? ""));
 }
 
@@ -39,7 +40,7 @@ function parentPath(path) {
 
 // Preview-only request. Abort stale requests and release every object URL;
 // paths stay on ComfyUI's own server rather than being exposed through a GET.
-function thumbnailController(image, size) {
+function thumbnailController(image, size, animation = false) {
     let current = "", generation = 0, controller = null, url = null;
     function clear() {
         ++generation;
@@ -55,7 +56,7 @@ function thumbnailController(image, size) {
     async function show(path, title = fileName(path), force = false) {
         if (!force && path === current) return;
         clear();
-        if (!imageFilePath(path)) return;
+        if (!imageFilePath(path, animation)) return;
         current = path;
         image.title = title;
         const token = generation;
@@ -63,7 +64,7 @@ function thumbnailController(image, size) {
         controller = aborter;
         try {
             const response = await api.fetchApi("/advanim/image_path/thumbnail",
-                jsonPost({ path, size }, aborter?.signal));
+                jsonPost({ path, size, animation }, aborter?.signal));
             if (!response.ok) throw new Error("Preview unavailable");
             const blob = await response.blob();
             if (token !== generation) return;
@@ -85,7 +86,7 @@ function thumbnailController(image, size) {
     return { show, clear };
 }
 
-function editPath(current, onSave, single = false) {
+function editPath(current, onSave, single = false, animation = false) {
     // Browse the ComfyUI server's filesystem, rather than attempting to open
     // a client OS picker (which cannot return server-side absolute paths).
     const dialog = document.createElement("dialog");
@@ -97,7 +98,7 @@ function editPath(current, onSave, single = false) {
         boxSizing: "border-box", boxShadow: "0 12px 36px #0008",
     });
     const heading = document.createElement("h3");
-    heading.textContent = single ? "Select Image" : "Select Image Folder";
+    heading.textContent = animation ? "Select Animation" : single ? "Select Image" : "Select Image Folder";
     Object.assign(heading.style, { margin: "0 0 16px", fontSize: "18px", fontWeight: "600" });
     const bar = document.createElement("div");
     Object.assign(bar.style, { display: "flex", alignItems: "center", gap: "6px" });
@@ -268,7 +269,7 @@ function editPath(current, onSave, single = false) {
             (single ? "Loading images and folders…" : "Loading folders…"));
         try {
             const response = await api.fetchApi("/advanim/image_path/browse",
-                jsonPost({ path: value, include_images: single }, request?.signal));
+                jsonPost({ path: value, include_images: single, animation }, request?.signal));
             let data;
             try {
                 data = await response.json();
@@ -329,7 +330,7 @@ function editPath(current, onSave, single = false) {
                         maxWidth: "100%", flexShrink: "0",
                         borderRadius: "4px", background: "#5554",
                     });
-                    const preview = thumbnailController(thumb, PICKER_THUMB_SIZE);
+                    const preview = thumbnailController(thumb, PICKER_THUMB_SIZE, animation);
                     entry.appendChild(thumb);
                     const load = () => { void preview.show(item.path, item.name); };
                     pickerPreviews.set(entry, { preview, load });
@@ -341,7 +342,8 @@ function editPath(current, onSave, single = false) {
             };
             for (const dir of data.directories) addEntry(dir, true);
             if (single) for (const image of [...(data.images ?? [])].sort(compareImageNames)) addEntry(image, false);
-            message(single ? (data.images?.length ? "Choose an image or open a subfolder." :
+            message(animation ? (data.images?.length ? "Choose an animation or open a subfolder." :
+                "No supported animations in this folder.") : single ? (data.images?.length ? "Choose an image or open a subfolder." :
                 "No supported still images in this folder.")
                 : (Number.isInteger(data.candidate_count)
                     ? data.candidate_count + " supported image file(s) in this folder." +
@@ -352,7 +354,7 @@ function editPath(current, onSave, single = false) {
         } catch (error) {
             if (closed || id !== requestId) return false;
             manual = true;
-            if (single && chooseImage && imageFilePath(value)) {
+            if (single && chooseImage && imageFilePath(value, animation)) {
                 // The manual-path fallback remains available on Enter if
                 // the browser endpoint is unavailable. Execution still
                 // validates the selected file.
@@ -373,7 +375,7 @@ function editPath(current, onSave, single = false) {
     input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
             event.preventDefault();
-            navigate(input.value, single && imageFilePath(input.value.trim()));
+            navigate(input.value, single && imageFilePath(input.value.trim(), animation));
         }
     });
     input.addEventListener("input", () => {
@@ -533,6 +535,42 @@ function markChanged(node) {
     node.graph?.change?.();
 }
 
+function inputPreview(node, animation) {
+    const previewBox = document.createElement("div");
+    Object.assign(previewBox.style, {
+        position: "relative", width: "100%", height: "100%",
+        minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
+        overflow: "hidden", contain: "size layout paint",
+        boxSizing: "border-box", borderRadius: "5px", background: "#7774",
+    });
+    const previewImage = document.createElement("img");
+    Object.assign(previewImage.style, {
+        position: "absolute", inset: "0", width: "100%", height: "100%",
+        minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
+        objectFit: "contain",
+    });
+    previewBox.appendChild(previewImage);
+    const preview = thumbnailController(previewImage, NODE_THUMB_SIZE, animation);
+    node._advAnimShowInputPreview = (path, name, force = false) => {
+        if (path) void preview.show(path, name || fileName(path), force);
+        else preview.clear();
+    };
+    node._advAnimClearInputPreview = () => preview.clear();
+    return { preview, previewBox };
+}
+
+function attachPreview(node, previewBox) {
+    // This is a display-only widget, not an extra API input.
+    // A percentage height consumes the room remaining below
+    // fixed controls, without locking in the decoded image size.
+    const imageWidget = node.addDOMWidget("advAnim Input Preview", "div", previewBox, {
+        serialize: false, hideOnZoom: false,
+        getMinHeight: () => 60,
+        getHeight: () => "100%",
+    });
+    if (imageWidget) imageWidget.serialize = false;
+}
+
 function sequentialMode(node) {
     const widget = node.widgets?.find((item) => item.name === "list_mode");
     return isSequential(widget?.value);
@@ -540,9 +578,23 @@ function sequentialMode(node) {
 
 function syncOutputs(node) {
     if (!node.outputs?.[0]) return;
-    const sequential = sequentialMode(node);
+    const animation = node.type === "advAnim_LoadAnimation" || node.comfyClass === "advAnim_LoadAnimation";
+    if (animation) {
+        const names = { start_frame: "Start Frame", end_frame: "End Frame", frameskip: "Frameskip" };
+        for (const widget of node.widgets ?? []) {
+            if (names[widget.name]) widget.label = names[widget.name];
+        }
+    }
+    const sequential = !animation && sequentialMode(node);
     const circle = globalThis.LiteGraph?.CIRCLE_SHAPE ?? 3;
-    const definitions = [
+    const definitions = animation ? [
+        ["Images", "IMAGE", IMAGE_BLUE],
+        ["Masks", "MASK", MASK_GREEN],
+        ["Audio", "AUDIO", "#b28ada"],
+        ["+Prompt", "STRING", PROMPT_GRAY],
+        ["Filename", "STRING", PROMPT_GRAY],
+        ["Image Count", "INT", "#7cb9a1"],
+    ] : [
         [sequential ? "Image(s)" : "Image", "IMAGE", IMAGE_BLUE],
         [sequential ? "Mask(s)" : "Mask", "MASK", MASK_GREEN],
         [sequential ? PROMPT_NAME : "+Prompt", "STRING", PROMPT_GRAY],
@@ -982,7 +1034,17 @@ app.registerExtension({
     setup() { installSequenceQueue(); },
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.output_node) outputClasses.add(nodeData.name);
-        if (nodeData.name !== "advAnim_LoadImagePath") return;
+        if (nodeData.name === "advAnim_PreviewAnim") {
+            const previous = nodeType.prototype.onNodeCreated;
+            nodeType.prototype.onNodeCreated = function (...args) {
+                const result = previous?.apply(this, args);
+                const input = this.inputs?.find(item => item.name === "images");
+                if (input) input.label = "Image(s)";
+                return result;
+            };
+            return;
+        }
+        if (!["advAnim_LoadImagePath", "advAnim_LoadAnimation"].includes(nodeData.name)) return;
         const proto = nodeType.prototype;
         const removed = proto.onRemoved;
         proto.onRemoved = function (...args) {
@@ -1002,6 +1064,7 @@ app.registerExtension({
     getCustomWidgets() {
         return {
             ADVANIM_IMAGE_PATH(node, inputName, inputData) {
+                const animation = inputName === "animation_path";
                 const initial = inputData?.[1]?.default || DEFAULT_PATH;
                 const button = document.createElement("button");
                 button.type = "button";
@@ -1026,17 +1089,17 @@ app.registerExtension({
                 let lastImage = null;
                 function refreshPath() {
                     const path = button.dataset.path || DEFAULT_PATH;
-                    const sequential = sequentialMode(node);
-                    button.textContent = sequential ? "Load Image Path" : "Load Image";
-                    button.title = "Accepts PNG, WEBP, AVIF, JXL";
+                    const sequential = !animation && sequentialMode(node);
+                    button.textContent = animation ? "Load Animation" : sequential ? "Load Image Path" : "Load Image";
+                    button.title = animation ? inputData?.[1]?.tooltip || "" : "Accepts PNG, WEBP, AVIF, JXL";
                     caption.textContent = sequential ? shortPath(path) :
-                        (imageFilePath(path) ? fileName(path) : "");
+                        (imageFilePath(path, animation) ? fileName(path) : "");
                     caption.title = path;
-                    if (!sequential) node._advAnimShowInputPreview?.(imageFilePath(path) ? path : "");
+                    if (!sequential) node._advAnimShowInputPreview?.(imageFilePath(path, animation) ? path : "");
                 }
                 const setPath = (value) => {
                     const next = String(value || DEFAULT_PATH);
-                    if (next !== button.dataset.path && sequentialMode(node)) {
+                    if (!animation && next !== button.dataset.path && sequentialMode(node)) {
                         node._advAnimClearInputPreview?.();
                     }
                     button.dataset.path = next;
@@ -1048,31 +1111,34 @@ app.registerExtension({
                     getValue: () => button.dataset.path,
                     setValue: setPath,
                 }, caption);
-                node._advAnimSwitchPathMode = (toSequential) => {
+                if (animation) {
+                    attachPreview(node, inputPreview(node, true).previewBox);
+                    refreshPath();
+                } else node._advAnimSwitchPathMode = (toSequential) => {
                     const path = button.dataset.path || DEFAULT_PATH;
                     if (toSequential) {
-                        if (imageFilePath(path)) {
+                        if (imageFilePath(path, animation)) {
                             lastImage = path;
                             widget.value = lastFolder ?? parentPath(path);
                         }
                     } else {
-                        lastFolder = imageFilePath(path) ? parentPath(path) : path;
+                        lastFolder = imageFilePath(path, animation) ? parentPath(path) : path;
                         if (lastImage) widget.value = lastImage;
                     }
                 };
                 button.addEventListener("click", (event) => {
                     event.stopPropagation();
                     if (button.disabled) return;
-                    const single = !sequentialMode(node);
+                    const single = animation || !sequentialMode(node);
                     const current = button.dataset.path;
                     // Reopen the image's containing folder so thumbnails of
                     // its neighbors are visible immediately.
-                    editPath(single && imageFilePath(current) ? parentPath(current) : current, (path) => {
+                    editPath(single && imageFilePath(current, animation) ? parentPath(current) : current, (path) => {
                         widget.value = path;
                         if (single) lastImage = path;
                         else lastFolder = path;
                         markChanged(node);
-                    }, single);
+                    }, single, animation);
                 });
                 return { widget };
             },
@@ -1115,26 +1181,7 @@ app.registerExtension({
                 // Shared preview area for Single and Sequential, no intrinsic
                 // image dimensions in the node layout. Keep the most recently
                 // processed image visible after the sequence resets.
-                const previewBox = document.createElement("div");
-                Object.assign(previewBox.style, {
-                    position: "relative", width: "100%", height: "100%",
-                    minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
-                    overflow: "hidden", contain: "size layout paint",
-                    boxSizing: "border-box", borderRadius: "5px", background: "#7774",
-                });
-                const previewImage = document.createElement("img");
-                Object.assign(previewImage.style, {
-                    position: "absolute", inset: "0", width: "100%", height: "100%",
-                    minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
-                    objectFit: "contain",
-                });
-                previewBox.appendChild(previewImage);
-                const preview = thumbnailController(previewImage, NODE_THUMB_SIZE);
-                node._advAnimShowInputPreview = (path, name, force = false) => {
-                    if (path) void preview.show(path, name || fileName(path), force);
-                    else preview.clear();
-                };
-                node._advAnimClearInputPreview = () => preview.clear();
+                const { preview, previewBox } = inputPreview(node, false);
                 let mode = isSequential(inputData?.[1]?.default);
                 let runningSequence = false;
                 node._advAnimSequenceDisplay = (count, name, running, path = "") => {
@@ -1167,15 +1214,7 @@ app.registerExtension({
                 const widget = rowWidget(node, inputName, "ADVANIM_LIST_MODE", control, {
                     getValue: () => mode, setValue: setMode,
                 });
-                // This is a display-only widget, not an extra API input.
-                // A percentage height consumes the room remaining below
-                // fixed controls, without locking in the decoded image size.
-                const imageWidget = node.addDOMWidget("advAnim Input Preview", "div", previewBox, {
-                    serialize: false, hideOnZoom: false,
-                    getMinHeight: () => 60,
-                    getHeight: () => "100%",
-                });
-                if (imageWidget) imageWidget.serialize = false;
+                attachPreview(node, previewBox);
                 control.addEventListener("click", (event) => {
                     event.stopPropagation();
                     if (control.disabled) return;

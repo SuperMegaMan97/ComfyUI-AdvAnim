@@ -7,14 +7,13 @@ import re
 import shutil
 import subprocess
 import tempfile
-import uuid
 import wave
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from .common import cpu_threads, normalize_image_batch, output_directory
+from .common import cpu_threads, normalize_image_batch, output_directory, save_result
 from .metadata import metadata_payload
 from .naming import atomic_install_file, numbered_output_path
 
@@ -142,29 +141,18 @@ class AdvWEBM:
         return 10 if supports_10 else 8
 
     @staticmethod
-    def _normalize_image_batch(images):
-        images = normalize_image_batch(images, (3, 4), "AdvWEBM")
-        if images.shape[-1] == 3:
-            alpha = torch.ones(
-                (*images.shape[:-1], 1),
-                device=images.device,
-                dtype=images.dtype,
-            )
-            images = torch.cat((images, alpha), dim=-1)
-
-        return images
-
-    @staticmethod
     def _to_raw_frames(images, depth):
-        # Quantize on the source device, then perform one contiguous transfer
-        # to host memory instead of synchronizing the GPU once per frame.
-        if depth == 10:
-            packed = (images * 65535.0).round().to(torch.uint16)
-        else:
-            packed = (images * 255.0).round().to(torch.uint8)
-
-        packed = packed.detach().to(device="cpu").contiguous().numpy()
-        return packed.astype("<u2", copy=False) if depth == 10 else packed
+        """Pack a bounded chunk at a time, adding opaque alpha only after quantization."""
+        scale, dtype = (65535, torch.uint16) if depth == 10 else (255, torch.uint8)
+        chunk_size = max(1, (16 << 20) // (images[0].numel() * images.element_size()))
+        for chunk in images.split(chunk_size):
+            packed = chunk.mul(scale).round_().to(device="cpu", dtype=dtype).contiguous().numpy()
+            if packed.shape[-1] == 3:
+                rgba = np.empty((*packed.shape[:-1], 4), dtype=packed.dtype)
+                rgba[..., :3] = packed
+                rgba[..., 3] = scale
+                packed = rgba
+            yield packed.astype("<u2", copy=False) if depth == 10 else packed
 
     @staticmethod
     def _write_audio_wav(audio, destination):
@@ -360,8 +348,8 @@ class AdvWEBM:
             )
             write_error = None
             try:
-                for frame in frames:
-                    process.stdin.write(frame.tobytes())
+                for chunk in frames:
+                    process.stdin.write(memoryview(chunk).cast("B"))
                 process.stdin.close()
             except OSError as exc:
                 write_error = exc
@@ -397,35 +385,6 @@ class AdvWEBM:
                 "AdvWEBM: FFmpeg VP9 encoding failed "
                 f"(exit code {return_code}).\n{details or 'No FFmpeg error text was returned.'}"
             )
-
-    @staticmethod
-    def _make_ui_preview(output_path):
-        """
-        Copy the finished WebM into ComfyUI's temp area and return the
-        animated-video preview descriptor used by the frontend.
-
-        The custom frontend preview plays the copied .webm file directly.
-        """
-        try:
-            import folder_paths
-
-            preview_dir = Path(folder_paths.get_temp_directory()) / "advwebm"
-            preview_dir.mkdir(parents=True, exist_ok=True)
-            preview_name = f"advwebm_preview_{uuid.uuid4().hex[:12]}.webm"
-            preview_path = preview_dir / preview_name
-            shutil.copy2(output_path, preview_path)
-        except Exception as exc:
-            print(
-                f"[advAnim WEBM] Preview unavailable; saved file is intact: {exc}",
-                flush=True,
-            )
-            return None
-
-        return {
-            "filename": preview_name,
-            "subfolder": "advwebm",
-            "type": "temp",
-        }
 
     @staticmethod
     def _verify_alpha_metadata(output_path):
@@ -483,13 +442,11 @@ class AdvWEBM:
         pixel_formats = self._ffmpeg_encoder_info(ffmpeg)
         depth = self._select_depth(bit_depth, pixel_formats)
 
-        normalized = self._normalize_image_batch(images)
+        normalized = normalize_image_batch(images, (3, 4), "AdvWEBM")
         frame_count, height, width, _ = map(int, normalized.shape)
 
         threads = cpu_threads()
         tile_columns = self._tile_columns(width, threads)
-        raw_frames = self._to_raw_frames(normalized, depth)
-        del normalized
         meta = metadata_payload(metadata)
         meta_json = json.dumps(meta, ensure_ascii=False, separators=(",", ":")) if meta else ""
         meta_parameters = meta["parameters"] if meta else ""
@@ -526,8 +483,12 @@ class AdvWEBM:
                     metadata_parameters=meta_parameters,
                 )
 
+                def run(**options):
+                    command = self._make_command(**command_options, **options)
+                    self._run_encoder(command, self._to_raw_frames(normalized, depth), temp_output)
+
                 try:
-                    self._run_encoder(self._make_command(**command_options), raw_frames, temp_output)
+                    run()
                 except RuntimeError as exc:
                     message = str(exc).lower()
                     option_error = any(
@@ -539,10 +500,7 @@ class AdvWEBM:
                     )
                     if not option_error:
                         raise
-                    fallback_command = self._make_command(
-                        **command_options, include_parallel_flags=False
-                    )
-                    self._run_encoder(fallback_command, raw_frames, temp_output)
+                    run(include_parallel_flags=False)
 
                 if not temp_output.exists() or temp_output.stat().st_size == 0:
                     raise RuntimeError("AdvWEBM: Encoder completed without producing a WebM file.")
@@ -559,11 +517,4 @@ class AdvWEBM:
         )
         print(f"[AdvWEBM] {message}")
 
-        preview_descriptor = self._make_ui_preview(output_path)
-
-        ui_payload = {"text": [message]}
-        if preview_descriptor is not None:
-            # The shared DOM widget plays WebM without intrinsic-size constraints.
-            ui_payload["webm_preview"] = [preview_descriptor]
-
-        return {"ui": ui_payload, "result": (True,)}
+        return save_result(output_path, message)

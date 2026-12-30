@@ -35,17 +35,8 @@ class AdvAnimFrameskip:
         if count == 0 or step == 1 or start == end:
             return (images,)
 
-        indices = torch.arange(count, device=images.device)
         if start < end:
-            # Ordinary interval: only [start, end) is decimated.
-            keep = (indices < start) | (indices >= end) | ((indices - start) % step == 0)
+            parts = images[:start], images[start:end:step], images[end:]
         else:
-            # Wrapped interval: decimate [0, end) and [start, count),
-            # leaving the middle [end, start) untouched.
-            in_prefix = indices < end
-            in_suffix = indices >= start
-            keep = (~(in_prefix | in_suffix)) | (in_prefix & (indices % step == 0)) | \
-                   (in_suffix & ((indices - start) % step == 0))
-
-        selected = indices[keep]
-        return (images.index_select(0, selected),)
+            parts = images[:end:step], images[end:start], images[start::step]
+        return (torch.cat(parts),)

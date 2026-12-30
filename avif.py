@@ -4,19 +4,17 @@ import mimetypes
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import time
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import numpy as np
 import torch
 
-from .common import cpu_threads, normalize_image_batch, output_directory, select_image_depth
+from .common import (cpu_threads, fps_input, normalize_image_batch, output_directory,
+                     save_result, select_image_depth, write_png_sequence)
 from .metadata import exif_bytes, metadata_payload, write_xmp
 from .naming import atomic_install_file, numbered_output_path
 
@@ -25,62 +23,10 @@ from .naming import atomic_install_file, numbered_output_path
 mimetypes.add_type("image/avif", ".avif")
 
 
-def _detect_bit_depth(images):
-    """
-    Detect whether normalized samples sit on the 8-bit grid.
-    This is a precision heuristic: ComfyUI IMAGE has no original bit-depth metadata.
-    """
-    for frame in images:
-        img = frame.detach().to(device="cpu", dtype=torch.float32).numpy()
-        scaled = img * 255.0
-        tolerance = 0.0001
-        if not np.all(np.abs(scaled - np.rint(scaled)) <= tolerance):
-            return 10
-    return 8
-
-
-def _write_preparation_png(img, path, depth, compression):
-    """Write lossless PNG scanlines in bounded blocks, preserving RGB/RGBA."""
-    height, width, channels = img.shape
-    png_depth = 8 if depth == 8 else 16
-    dtype = np.uint8 if png_depth == 8 else np.dtype(">u2")
-    peak = 255.0 if png_depth == 8 else 65535.0
-    color_type = {1: 0, 3: 2, 4: 6}[channels]
-    row_bytes = width * channels * (png_depth // 8)
-    rows_per_block = max(1, min(height, (2 * 1024**2) // (row_bytes + 1)))
-
-    def chunk(file_obj, kind, data):
-        file_obj.write(struct.pack(">I", len(data)))
-        file_obj.write(kind)
-        file_obj.write(data)
-        file_obj.write(struct.pack(">I", zlib.crc32(data, zlib.crc32(kind)) & 0xFFFFFFFF))
-
-    with open(path, "wb") as file_obj:
-        file_obj.write(b"\x89PNG\r\n\x1a\n")
-        chunk(file_obj, b"IHDR", struct.pack(">IIBBBBB", width, height, png_depth, color_type, 0, 0, 0))
-        compressor = zlib.compressobj(level=compression)
-        for start in range(0, height, rows_per_block):
-            block = img[start:start + rows_per_block]
-            scaled = np.multiply(block, peak, dtype=np.float32)
-            np.rint(scaled, out=scaled)
-            pixels = scaled.astype(dtype)
-            # Zero filter byte for each row. No Python loop per scanline.
-            scanlines = np.zeros((len(block), row_bytes + 1), dtype=np.uint8)
-            scanlines[:, 1:] = pixels.view(np.uint8).reshape(len(block), row_bytes)
-            payload = compressor.compress(memoryview(scanlines))
-            if payload:
-                chunk(file_obj, b"IDAT", payload)
-        payload = compressor.flush()
-        if payload:
-            chunk(file_obj, b"IDAT", payload)
-        chunk(file_obj, b"IEND", b"")
-
-
 def _save_frame(image, path, depth, compression):
-    # The batch has already been normalized and clamped; avoid a second full
-    # frame clipping allocation. A GPU frame still needs one CPU copy.
-    img = image.detach().to(device="cpu", dtype=torch.float32).numpy()
-    _write_preparation_png(img, path, depth, compression)
+    h, w, channels = image.shape
+    write_png_sequence(path, (image.cpu().numpy(),), 1, w, h, channels,
+                       8 if depth == 8 else 16, fps=1, compression=compression, srgb=False)
 
 
 def _prepare_worker_count(batch, cpu_count, frame_count, width, height, channels):
@@ -135,7 +81,7 @@ class AdvAVIF:
             "required": {
                 "images": ("IMAGE", {"display_name": "image(s)"}),
                 "filename_prefix": ("STRING", {"default": "advAVIF", "multiline": False}),
-                "fps": ("INT", {"default": 48, "min": 1, "max": 240, "step": 1}),
+                "fps": fps_input(),
                 "quality": (
                     "INT",
                     {"default": 50, "min": 0, "max": 100, "step": 1,
@@ -188,7 +134,7 @@ class AdvAVIF:
 
         batch = normalize_image_batch(images, (1, 3, 4), "AdvAVIF")
         frame_count, height, width, channels = map(int, batch.shape)
-        depth = select_image_depth(bit_depth, lambda: _detect_bit_depth(batch), "AdvAVIF")
+        depth = select_image_depth(bit_depth, batch, "AdvAVIF")
         avifenc = _find_avifenc()
         output_dir = output_directory()
         meta_payload = metadata_payload(metadata)
@@ -276,21 +222,4 @@ class AdvAVIF:
             f"{'RGBA input' if has_alpha_channel else 'RGB input (opaque)'}{metadata_note}"
         )
         print(f"[advAVIF] {summary}")
-
-        # A dedicated frontend <img> widget displays AVIF directly. Do not
-        # emit ComfyUI's generic `animated` flag: its current frontend routes
-        # non-PNG/WebP animated outputs through the video player, which cannot
-        # play an AVIF image sequence.
-        preview_descriptor = {
-            "filename": output_path.name,
-            "subfolder": "",
-            "type": "output",
-        }
-
-        return {
-            "ui": {
-                "text": [summary],
-                "avif_preview": [preview_descriptor],
-            },
-            "result": (True,),
-        }
+        return save_result(output_path, summary)

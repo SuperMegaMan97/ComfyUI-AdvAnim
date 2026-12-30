@@ -47,10 +47,7 @@ def numbered_output_path(output_dir, prefix, extension):
         yield final_path
     finally:
         os.close(fd)
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
+        lock_path.unlink(missing_ok=True)
 
 
 def atomic_install_file(source_path, destination_path):
@@ -67,8 +64,5 @@ def atomic_install_file(source_path, destination_path):
             raise RuntimeError(f"advAnim: Failed to stage completed output: {destination_path.name}")
         os.replace(staging, destination_path)
     finally:
-        try:
-            staging.unlink()
-        except FileNotFoundError:
-            pass
+        staging.unlink(missing_ok=True)
     return destination_path
