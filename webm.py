@@ -31,7 +31,7 @@ class AdvWEBM:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {"display_name": "Images"}),
                 "filename_prefix": (
                     "STRING",
                     {"default": "AdvWEBM", "multiline": False},

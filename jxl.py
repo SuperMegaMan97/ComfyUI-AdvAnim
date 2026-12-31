@@ -116,7 +116,7 @@ class AdvJXL:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE", {"display_name": "image(s)"}),
+                "images": ("IMAGE", {"display_name": "Image(s)"}),
                 "filename_prefix": ("STRING", {"default": "advJXL", "multiline": False}),
                 "lossless": ("BOOLEAN", {"default": True}),
                 "quality": ("INT", {"default": 80, "min": 0, "max": 100, "step": 1,

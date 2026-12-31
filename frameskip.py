@@ -9,7 +9,7 @@ class AdvAnimFrameskip:
             "start_frame": ("INT", {"default": 0, "min": 0, "max": 2147483647, "step": 1}),
             "end_frame": ("INT", {"default": 100, "min": 0, "max": 2147483647, "step": 1}),
             "frameskip": ("INT", {"default": 2, "min": 1, "max": 2147483647, "step": 1}),
-            "images": ("IMAGE",),
+            "images": ("IMAGE", {"display_name": "Images"}),
         }}
 
     RETURN_TYPES = ("IMAGE",)

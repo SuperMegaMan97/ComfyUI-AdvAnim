@@ -23,7 +23,7 @@ class AdvWEBP:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE", {"display_name": "image(s)"}),
+                "images": ("IMAGE", {"display_name": "Image(s)"}),
                 "filename_prefix": ("STRING", {"default": "advWEBP", "multiline": False}),
                 "lossless": ("BOOLEAN", {"default": True}),
                 "quality": (

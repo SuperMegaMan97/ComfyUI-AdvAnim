@@ -7,6 +7,7 @@ from .imgpath import AdvLoadImagePath
 from .animation import AdvLoadAnimation, AdvPreviewAnim
 from .counter import AdvAnimCounter
 from .frameskip import AdvAnimFrameskip
+from .smartscale import AdvAnimSmartScale
 
 NODE_CLASS_MAPPINGS = {
     "advAnim_WEBM": AdvWEBM,
@@ -19,6 +20,7 @@ NODE_CLASS_MAPPINGS = {
     "advAnim_PreviewAnim": AdvPreviewAnim,
     "advAnim_Counter": AdvAnimCounter,
     "advAnim_Frameskip": AdvAnimFrameskip,
+    "advAnim_SmartScale": AdvAnimSmartScale,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -32,6 +34,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "advAnim_PreviewAnim": "advAnim Preview Anim",
     "advAnim_Counter": "advAnim Counter",
     "advAnim_Frameskip": "advAnim Frameskip",
+    "advAnim_SmartScale": "advAnim Smart Scale",
 }
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

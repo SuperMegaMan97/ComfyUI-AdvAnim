@@ -12,7 +12,7 @@ function compareImageNames(a, b) {
         (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
-const isSequential = (value) => value !== false && value !== "false" && value !== 0;
+const isSequential = (value) => value === true || value === "true" || value === 1 || value === "1";
 
 function jsonPost(body, signal) {
     return {
@@ -40,7 +40,7 @@ function parentPath(path) {
 
 // Preview-only request. Abort stale requests and release every object URL;
 // paths stay on ComfyUI's own server rather than being exposed through a GET.
-function thumbnailController(image, size, animation = false) {
+function thumbnailController(image, size, animation = false, onDimensions = null) {
     let current = "", generation = 0, controller = null, url = null;
     function clear() {
         ++generation;
@@ -51,6 +51,7 @@ function thumbnailController(image, size, animation = false) {
         image.removeAttribute("src");
         image.style.visibility = "hidden";
         image.title = "";
+        onDimensions?.("");
         current = "";
     }
     async function show(path, title = fileName(path), force = false) {
@@ -71,6 +72,10 @@ function thumbnailController(image, size, animation = false) {
             url = URL.createObjectURL(blob);
             image.src = url;
             image.style.visibility = "visible";
+            const width = Number(response.headers.get("X-AdvAnim-Width"));
+            const height = Number(response.headers.get("X-AdvAnim-Height"));
+            onDimensions?.(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0
+                ? `${width} × ${height}` : "");
         } catch {
             if (token === generation) {
                 image.title = title + " (preview unavailable)";
@@ -538,10 +543,14 @@ function markChanged(node) {
 function inputPreview(node, animation) {
     const previewBox = document.createElement("div");
     Object.assign(previewBox.style, {
-        position: "relative", width: "100%", height: "100%",
+        display: "flex", flexDirection: "column", width: "100%", height: "100%",
         minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
-        overflow: "hidden", contain: "size layout paint",
-        boxSizing: "border-box", borderRadius: "5px", background: "#7774",
+        overflow: "hidden", contain: "size layout paint", boxSizing: "border-box",
+    });
+    const mediaBox = document.createElement("div");
+    Object.assign(mediaBox.style, {
+        position: "relative", flex: "1 1 0", minWidth: "0", minHeight: "0",
+        overflow: "hidden", borderRadius: "5px", background: "#7774",
     });
     const previewImage = document.createElement("img");
     Object.assign(previewImage.style, {
@@ -549,8 +558,17 @@ function inputPreview(node, animation) {
         minWidth: "0", minHeight: "0", maxWidth: "100%", maxHeight: "100%",
         objectFit: "contain",
     });
-    previewBox.appendChild(previewImage);
-    const preview = thumbnailController(previewImage, NODE_THUMB_SIZE, animation);
+    const dimensions = document.createElement("div");
+    Object.assign(dimensions.style, {
+        flexShrink: "0", textAlign: "center", fontSize: "11px", lineHeight: "16px",
+        color: "var(--input-text, #ccc)", whiteSpace: "nowrap", display: "none",
+    });
+    mediaBox.appendChild(previewImage);
+    previewBox.append(mediaBox, dimensions);
+    const preview = thumbnailController(previewImage, NODE_THUMB_SIZE, animation, (text) => {
+        dimensions.textContent = text;
+        dimensions.style.display = text ? "block" : "none";
+    });
     node._advAnimShowInputPreview = (path, name, force = false) => {
         if (path) void preview.show(path, name || fileName(path), force);
         else preview.clear();

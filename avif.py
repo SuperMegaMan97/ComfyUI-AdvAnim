@@ -79,7 +79,7 @@ class AdvAVIF:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE", {"display_name": "image(s)"}),
+                "images": ("IMAGE", {"display_name": "Image(s)"}),
                 "filename_prefix": ("STRING", {"default": "advAVIF", "multiline": False}),
                 "fps": fps_input(),
                 "quality": (

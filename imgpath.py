@@ -211,9 +211,11 @@ def _register_path_browser():
                     transport = request.transport
                     if transport is None or transport.is_closing():
                         return web.Response(status=499)
-                data = await asyncio.to_thread(_thumbnail, value, size, body.get("animation") is True)
+                data, width, height = await asyncio.to_thread(
+                    _thumbnail, value, size, body.get("animation") is True)
             return web.Response(body=data, content_type="image/png",
-                                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+                                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                                         "X-AdvAnim-Width": str(width), "X-AdvAnim-Height": str(height)})
         except (OSError, ValueError, RuntimeError, _AnimatedImage, Image.DecompressionBombError):
             return web.json_response({"error": "Image preview unavailable."}, status=400)
 
@@ -636,12 +638,14 @@ def _thumbnail(value, size=384, animation=False):
 
 
 def render_thumbnail(image, size):
-    image.thumbnail((size, size), Image.Resampling.LANCZOS)
-    converted = ImageOps.exif_transpose(image).convert(_color_mode(image))
+    oriented = ImageOps.exif_transpose(image)
+    width, height = oriented.size
+    oriented.thumbnail((size, size), Image.Resampling.LANCZOS)
+    converted = oriented.convert(_color_mode(oriented))
     converted.info.clear()
     buffer = io.BytesIO()
     converted.save(buffer, format="PNG")
-    return buffer.getvalue()
+    return buffer.getvalue(), width, height
 
 
 def _is_still(path):
@@ -718,7 +722,7 @@ class AdvLoadImagePath:
                 "tooltip": "Accepts PNG, WEBP, AVIF, JXL",
             }),
             "list_mode": ("ADVANIM_LIST_MODE", {
-                "default": True, "display_name": "Mode",
+                "default": False, "display_name": "Mode",
                 "tooltip": "Sequential processes a folder; Single loads one still image.",
             }),
         }}
@@ -736,12 +740,12 @@ class AdvLoadImagePath:
     )
 
     @classmethod
-    def IS_CHANGED(cls, image_path=DEFAULT_PATH, list_mode=True):
+    def IS_CHANGED(cls, image_path=DEFAULT_PATH, list_mode=False):
         # Both modes load fresh inputs each run. Sequential jobs are submitted
         # as Single internally so a continuation cannot recursively requeue.
         return float("nan")
 
-    def load(self, image_path=DEFAULT_PATH, list_mode=True):
+    def load(self, image_path=DEFAULT_PATH, list_mode=False):
         # Preserve the legacy input key for saved graphs: true is Sequential,
         # false is Single. Each queued job always processes exactly one file.
         path = _directory(image_path)

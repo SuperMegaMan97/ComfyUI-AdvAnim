@@ -443,7 +443,7 @@ class AdvAnimBGREM:
 
         return {
             "required": {
-                "image": ("IMAGE",),
+                "image": ("IMAGE", {"display_name": "Image"}),
                 "diffusion_model": (
                     _preferred(diffusion_models, ("rmbg-3.0-bf16.safetensors",)),
                     {"display_name": "Model"},
@@ -495,7 +495,7 @@ class AdvAnimBGREM:
         }
 
     RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("image",)
+    RETURN_NAMES = ("Image",)
     FUNCTION = "process"
     CATEGORY = "advAnim"
     DESCRIPTION = (
