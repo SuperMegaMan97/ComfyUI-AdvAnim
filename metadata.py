@@ -119,6 +119,26 @@ def normalize_metadata(metadata):
         if value is None:
             continue
         if field in ("prompt", "negative_prompt", "sampler", "scheduler", "model", "loras", "size", "additional_data"):
+            if field == "loras" and isinstance(value, (list, tuple, Mapping)):
+                # The loader can recover real stack tuples or JSON lists.
+                # Serialize their separate weights as LM-style prompt tags.
+                from .metadata_parse import _lora_entries, _finite
+                tags = []
+                for entry in _lora_entries(value):
+                    try:
+                        model = _finite(entry[1]) if len(entry) > 1 else 1.0
+                        clip = _finite(entry[2]) if len(entry) > 2 else model
+                        tags.append(f"<lora:{entry[0]}:{model}:{clip}>")
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                value = " ".join(tags)
+            elif field == "size" and isinstance(value, (list, tuple, Mapping)):
+                from .metadata_parse import _dimensions
+                try:
+                    width, height = _dimensions({"size": value})
+                    value = f"{width}x{height}"
+                except (ValueError, TypeError, OverflowError):
+                    continue
             value = _string(value)
             if not value:
                 continue
@@ -131,14 +151,14 @@ def normalize_metadata(metadata):
                 value = int(value)
             except (TypeError, ValueError, OverflowError):
                 continue
-            if value > 0:
+            if value > 0 or (field == "seed" and value == 0):
                 normalized[field] = value
         elif field == "cfg_scale":
             try:
                 value = float(value)
             except (TypeError, ValueError, OverflowError):
                 continue
-            if value > 0 and math.isfinite(value):
+            if value >= 0 and math.isfinite(value):
                 normalized[field] = value
         elif field == "clip_skip":
             try:

@@ -111,6 +111,13 @@ def scale_batch(images, megapixels=1.0):
     return output
 
 
+def scale_with_size(images, megapixels=1.0):
+    result = scale_batch(images, megapixels)
+    # IMAGE is [B,H,W,C]; MASK is [B,H,W] or [H,W].
+    height, width = result.shape[1:3] if result.ndim == 4 else result.shape[-2:]
+    return result, int(width), int(height)
+
+
 _DESCRIPTION = (
     "Resize images or masks with Lanczos to the nearest standard aspect ratio "
     "and approximately the requested megapixels. Both dimensions are divisible "
@@ -139,12 +146,14 @@ if io is not None and hasattr(io, "MatchType"):
                     io.Float.Input("megapixels", display_name="MegaPixels",
                                    default=1.0, min=0.01, max=64.0, step=0.01),
                 ],
-                outputs=[io.MatchType.Output(template=template, display_name="Output")],
+                outputs=[io.MatchType.Output(template=template, display_name="Output"),
+                         io.Int.Output(display_name="Width"),
+                         io.Int.Output(display_name="Height")],
             )
 
         @classmethod
         def execute(cls, images, megapixels=1.0):
-            return io.NodeOutput(scale_batch(images, megapixels))
+            return io.NodeOutput(*scale_with_size(images, megapixels))
 else:
     class AdvAnimSmartScale:
         @classmethod
@@ -155,11 +164,11 @@ else:
                                         "min": 0.01, "max": 64.0, "step": 0.01}),
             }}
 
-        RETURN_TYPES = ("IMAGE,MASK",)
-        RETURN_NAMES = ("Output",)
+        RETURN_TYPES = ("IMAGE,MASK", "INT", "INT")
+        RETURN_NAMES = ("Output", "Width", "Height")
         FUNCTION = "scale"
         CATEGORY = "advAnim"
         DESCRIPTION = _DESCRIPTION
 
         def scale(self, images, megapixels=1.0):
-            return (scale_batch(images, megapixels),)
+            return scale_with_size(images, megapixels)

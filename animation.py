@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 
 from .common import fps_input
 from .imgpath import (DEFAULT_PATH, _alpha_mask, _color_mode, _directory,
-                      _has_avif_codec, _image_prompt, _structured)
+                      _has_avif_codec, _image_metadata, _structured, _merge_metadata)
 
 PICTURES = {".webp", ".avif"}
 EXTENSIONS = PICTURES | {".webm", ".mp4", ".mkv", ".mov"}
@@ -125,9 +125,11 @@ def _read_video(path, start, end, step):
     with _video(path) as container:
         stream = _stream(container)
         tags = {k.lower(): v for k, v in {**container.metadata, **stream.metadata}.items()}
-        prompt = next((text for key in ("advanimmetadata", "positive_prompt", "prompt",
-                                        "parameters", "comment", "description")
-                       if (text := _structured(tags.get(key, "")))), "")
+        metadata = {}
+        for key in ("advanimmetadata", "parameters", "comment", "description"):
+            _merge_metadata(metadata, _structured(tags.get(key, "")))
+        for key in ("positive_prompt", "prompt"):
+            _merge_metadata(metadata, _structured(tags.get(key, "")))
         interval = 1 / float(stream.average_rate or 24)
         previous = None
         for i, frame in enumerate(_decode(container, stream)):
@@ -154,14 +156,14 @@ def _read_video(path, start, end, step):
     for dest in batch:
         np.multiply(frames.popleft(), np.float32(1 / 255), out=dest)
     audio = _audio(path, begin, stop) if has_audio and stop > begin else None
-    return batch, prompt, audio
+    return batch, metadata, audio
 
 
 class AdvLoadAnimation:
     CATEGORY = "advAnim"
     FUNCTION = "load"
-    RETURN_TYPES = ("IMAGE", "MASK", "AUDIO", "STRING", "STRING", "INT")
-    RETURN_NAMES = ("Images", "Masks", "Audio", "+Prompt", "Filename", "Image Count")
+    RETURN_TYPES = ("IMAGE", "MASK", "AUDIO", "METADATA", "STRING", "INT")
+    RETURN_NAMES = ("Images", "Masks", "Audio", "Metadata", "Filename", "Image Count")
     DESCRIPTION = "Load one animation. Frame numbers start at zero. End Frame is inclusive (-1 selects the last frame)."
 
     @classmethod
@@ -190,7 +192,7 @@ class AdvLoadAnimation:
         if path.suffix.lower() in PICTURES:
             with _picture(path) as image:
                 image.load()
-                prompt = _image_prompt(image)
+                metadata = _image_metadata(image)
                 end = min(end_frame, image.n_frames - 1) if end_frame >= 0 else image.n_frames - 1
                 if start_frame > end:
                     raise ValueError("Start Frame is past the last available frame.")
@@ -203,9 +205,9 @@ class AdvLoadAnimation:
                     np.multiply(pixels, np.float32(1 / 255), out=batch[index])
                 audio = None
         else:
-            batch, prompt, audio = _read_video(path, start_frame, end_frame, frameskip)
+            batch, metadata, audio = _read_video(path, start_frame, end_frame, frameskip)
         images = torch.from_numpy(batch)
-        return images, _alpha_mask(images), audio, prompt or "", path.stem, len(images)
+        return images, _alpha_mask(images), audio, metadata, path.stem, len(images)
 
 
 def _preview_audio(container, audio, count, fps):

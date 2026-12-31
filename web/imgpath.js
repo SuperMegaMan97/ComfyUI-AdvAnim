@@ -491,7 +491,7 @@ const IMAGE_BLUE = "#64a6ff";
 const MASK_GREEN = "#81c784";
 const MASK_SLOT = 1;
 const PROMPT_SLOT = 2;
-const PROMPT_NAME = "+Prompt(s)";
+const PROMPT_NAME = "Metadata";
 const FILENAME_NAME = "Filename(s)";
 
 // Keep whole trailing directories where possible. Budget 20 path characters,
@@ -609,13 +609,13 @@ function syncOutputs(node) {
         ["Images", "IMAGE", IMAGE_BLUE],
         ["Masks", "MASK", MASK_GREEN],
         ["Audio", "AUDIO", "#b28ada"],
-        ["+Prompt", "STRING", PROMPT_GRAY],
+        ["Metadata", "METADATA", PROMPT_GRAY],
         ["Filename", "STRING", PROMPT_GRAY],
         ["Image Count", "INT", "#7cb9a1"],
     ] : [
         [sequential ? "Image(s)" : "Image", "IMAGE", IMAGE_BLUE],
         [sequential ? "Mask(s)" : "Mask", "MASK", MASK_GREEN],
-        [sequential ? PROMPT_NAME : "+Prompt", "STRING", PROMPT_GRAY],
+        ["Metadata", "METADATA", PROMPT_GRAY],
         [sequential ? FILENAME_NAME : "Filename", "STRING", PROMPT_GRAY],
     ];
     for (const [i, [name, type, color]] of definitions.entries()) {
@@ -623,7 +623,14 @@ function syncOutputs(node) {
             node.addOutput(name, type, { shape: circle });
         }
         const output = node.outputs[i];
-        if (!output || output.type !== type) continue;
+        if (!output) continue;
+        // The former prompt output is now METADATA, not a string. Old
+        // prompt-only links must be rewired through Metadata Parse.
+        if (type === "METADATA" && output.type === "STRING") {
+            node.disconnectOutput?.(i);
+            output.type = type;
+        }
+        if (output.type !== type) continue;
         output.name = name;
         output.label = name;
         output.shape = circle;

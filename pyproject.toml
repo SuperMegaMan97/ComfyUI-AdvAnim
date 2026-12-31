@@ -1,6 +1,6 @@
 [project]
 name = "ComfyUI-AdvAnim"
-version = "1.4.1"
+version = "1.4.2"
 description = "Advanced animation nodes, supports: JXL, WEBP, WEBM, and AVIF"
 license = { text = "MIT" }
 requires-python = ">=3.9"

@@ -1,4 +1,4 @@
-"""Load naturally ordered still images, alpha-derived masks, positive prompts, and filenames."""
+"""Load naturally ordered still images, alpha-derived masks, generation metadata, and filenames."""
 import asyncio
 import io
 import json
@@ -18,6 +18,7 @@ import torch
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .common import output_directory
+from .metadata_parse import read_metadata
 
 DEFAULT_PATH = "./outputs"
 EXTENSIONS = {".png", ".webp", ".avif", ".jxl"}
@@ -243,23 +244,14 @@ def _comment(value):
     return data.decode("utf-8", errors="replace").strip("\x00 \r\n\t")
 
 
-def _parameters(value):
-    """Positive portion of a plain/A1111-style parameters field."""
-    value = _comment(value)
-    if not value:
-        return ""
-    positive = re.split(r"(?im)^\s*(?:Negative prompt:|Steps:\s*\d+)", value, maxsplit=1)[0]
-    return positive.strip()
-
-
-def _graph_prompt(graph):
-    """Follow only positive conditioning links in a ComfyUI API prompt."""
+def _graph_metadata(graph):
+    """Recover generation values from standard ComfyUI API prompt graphs."""
     if not isinstance(graph, dict):
-        return ""
+        return {}
     graph = {str(k): v for k, v in graph.items()
              if isinstance(v, dict) and isinstance(v.get("inputs"), dict)}
     if not graph:
-        return ""
+        return {}
 
     def trace(value, visited):
         if isinstance(value, str):
@@ -284,105 +276,135 @@ def _graph_prompt(graph):
                 result.extend(trace(item, visited))
         return result
 
-    positive = []
-    for node in graph.values():
-        inputs = node["inputs"]
-        if "positive" in inputs:
-            positive.extend(trace(inputs["positive"], set()))
-        elif "positive_prompt" in inputs:
-            positive.extend(trace(inputs["positive_prompt"], set()))
-    return "\n".join(dict.fromkeys(p for p in positive if p))
+    def linked(value):
+        if isinstance(value, (tuple, list)) and len(value) == 2 and isinstance(value[1], int):
+            return graph.get(str(value[0]), {}).get("inputs", {})
+        return {}
+
+    samplers = [node["inputs"] for node in graph.values()
+                if "positive" in node["inputs"] and
+                any(key in node["inputs"] for key in ("steps", "sampler_name", "seed", "noise_seed"))]
+    # A single metadata record represents one generation stage. Do not mix
+    # settings from unrelated samplers when the workflow has several.
+    if len(samplers) != 1:
+        positive = []
+        for node in graph.values():
+            inputs = node["inputs"]
+            for key in ("positive", "positive_prompt"):
+                if key in inputs:
+                    positive.extend(trace(inputs[key], set()))
+        return {"prompt": "\n".join(dict.fromkeys(positive))} if positive else {}
+    inputs = samplers[0]
+    data = {}
+    for key, field in (("positive", "prompt"), ("negative", "negative_prompt")):
+        texts = trace(inputs.get(key), set())
+        if texts:
+            data[field] = "\n".join(dict.fromkeys(texts))
+    for key, field in (("seed", "seed"), ("noise_seed", "seed"), ("steps", "steps"),
+                       ("cfg", "cfg_scale"), ("sampler_name", "sampler"), ("scheduler", "scheduler")):
+        value = inputs.get(key)
+        if isinstance(value, (int, float, str)):
+            data[field] = value
+        elif isinstance(value, list):
+            source = linked(value)
+            for name in (key, "value"):
+                if isinstance(source.get(name), (int, float, str)):
+                    data[field] = source[name]
+                    break
+    latent = linked(inputs.get("latent_image"))
+    if isinstance(latent.get("width"), int) and isinstance(latent.get("height"), int):
+        data["size"] = f"{latent['width']}x{latent['height']}"
+    model = inputs.get("model")
+    loras, seen = [], set()
+    while isinstance(model, (list, tuple)) and len(model) == 2 and str(model[0]) not in seen:
+        seen.add(str(model[0]))
+        source = linked(model)
+        for name in ("ckpt_name", "unet_name", "model_name"):
+            if isinstance(source.get(name), str):
+                data["model"] = source[name]
+                break
+        if isinstance(source.get("lora_name"), str):
+            strength = source.get("strength_model", 1.0)
+            loras.append([source["lora_name"], strength, source.get("strength_clip", strength)])
+        model = source.get("model")
+    if loras:
+        data["loras"] = list(reversed(loras))
+    return data
 
 
 def _structured(value):
     if isinstance(value, (str, bytes, bytearray)):
         value = _comment(value)
         if not value:
-            return ""
+            return {}
+        if value.startswith("prompt:") and value[7:].lstrip().startswith("{"):
+            value = value[7:].lstrip()
         if value.startswith(("{", "[")):
             try:
                 value = json.loads(value)
             except (ValueError, TypeError):
-                return _parameters(value)
+                return read_metadata(value)
         else:
-            return _parameters(value)
+            return read_metadata(value)
     if not isinstance(value, dict):
-        return ""
-    # Explicit generation metadata takes precedence over a workflow graph.
-    for key in ("metadata", "generation_metadata"):
-        nested = value.get(key)
-        if isinstance(nested, dict):
-            found = _structured(nested)
-            if found:
-                return found
-    for key in ("positive_prompt", "positive", "prompt", "parameters"):
-        item = value.get(key)
-        if isinstance(item, (str, bytes, dict)):
-            found = _structured(item) if isinstance(item, dict) else _structured_text(item)
-            if found:
-                return found
-    return _graph_prompt(value)
+        return {}
+    return read_metadata(value) or _graph_metadata(value)
 
 
-def _structured_text(value):
-    text = _comment(value)
-    if text.startswith(("{", "[")):
-        try:
-            return _structured(json.loads(text))
-        except (ValueError, TypeError):
-            pass
-    return _parameters(text)
+def _merge_metadata(target, source):
+    # Prefer explicit structured generation metadata, then fill missing fields
+    # from alternative EXIF/XMP/PNG sources without replacing valid zeroes.
+    for key, value in source.items():
+        if key not in target or target[key] is None or target[key] == "":
+            target[key] = value
+    return target
 
 
-def _xmp_prompt(data):
+def _xmp_metadata(data):
     if not data:
-        return ""
+        return {}
     if isinstance(data, str):
         data = data.encode("utf-8")
     if not isinstance(data, bytes) or len(data) > MAX_METADATA:
-        return ""
+        return {}
     try:
         root = ET.fromstring(data.rstrip(b"\0"))
     except (ET.ParseError, ValueError):
-        return ""
+        return {}
     items = {}
     for element in root.iter():
         name = element.tag.rsplit("}", 1)[-1].casefold()
         text = "".join(element.itertext()).strip()
-        if text and name in ("json", "prompt", "positive", "positive_prompt", "parameters", "description"):
+        if text:
             items.setdefault(name, text)
         for key, value in element.attrib.items():
             items.setdefault(key.rsplit("}", 1)[-1].casefold(), value)
-    for key in ("json", "positive_prompt", "positive", "prompt", "parameters", "description"):
-        found = _structured_text(items.get(key, ""))
-        if found:
-            return found
-    return ""
+    result = {}
+    for key in ("json", "parameters", "description"):
+        _merge_metadata(result, _structured(items.get(key, "")))
+    _merge_metadata(result, read_metadata(items))
+    return result
 
 
-def _exif_prompt(exif):
+def _exif_metadata(exif):
     if not exif:
-        return ""
+        return {}
     try:
         comment = exif.get_ifd(34665).get(37510) or exif.get(37510)
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         comment = exif.get(37510)
-    for value in (comment, exif.get(270)):
-        found = _structured_text(value)
-        if found:
-            return found
-    return ""
+    return _merge_metadata(_structured(comment), _structured(exif.get(270)))
 
 
 def _exif_from_bytes(data):
     if not data:
-        return ""
+        return {}
     try:
         exif = Image.Exif()
         exif.load(data if data.startswith(b"Exif\0\0") else b"Exif\0\0" + data)
-        return _exif_prompt(exif)
+        return _exif_metadata(exif)
     except Exception:
-        return ""
+        return {}
 
 
 def _raw_profile(value):
@@ -402,42 +424,38 @@ def _raw_profile(value):
         return b""
 
 
-def _image_prompt(image):
+def _image_metadata(image):
     info = image.info
-    # PNG generation fields, including ComfyUI's JSON API graph.
-    for key in ("positive_prompt", "positive", "parameters", "prompt"):
-        found = _structured_text(info.get(key, ""))
-        if found:
-            return found
+    result = {}
+    # Explicit generation fields take precedence over a workflow graph.
+    for key in ("metadata", "generation_metadata", "parameters"):
+        _merge_metadata(result, _structured(info.get(key, "")))
     for key in ("xmp", "XML:com.adobe.xmp", "Raw profile type xmp"):
         value = info.get(key)
         if key.startswith("Raw"):
             value = _raw_profile(value)
-        found = _xmp_prompt(value)
-        if found:
-            return found
+        _merge_metadata(result, _xmp_metadata(value))
     try:
-        found = _exif_prompt(image.getexif())
-        if found:
-            return found
+        _merge_metadata(result, _exif_metadata(image.getexif()))
     except Exception:
         pass
     for key in ("exif", "Raw profile type exif"):
         value = info.get(key)
         if key.startswith("Raw"):
             value = _raw_profile(value)
-        found = _exif_from_bytes(value)
-        if found:
-            return found
-    return ""
+        _merge_metadata(result, _exif_from_bytes(value))
+    _merge_metadata(result, read_metadata({key: info[key] for key in
+        ("positive_prompt", "positive", "negative_prompt", "negative") if key in info}))
+    _merge_metadata(result, _structured(info.get("prompt", "")))
+    return result
 
 
-def _jxl_prompt(path):
+def _jxl_metadata(path):
     """Read JPEG XL container metadata without reading the codestream into RAM."""
     xmp, exif = [], []
     with path.open("rb") as f:
         if f.read(12) != b"\x00\x00\x00\x0cJXL \r\n\x87\n":
-            return ""
+            return {}
         end = path.stat().st_size
         while f.tell() + 8 <= end:
             start = f.tell()
@@ -462,15 +480,12 @@ def _jxl_prompt(path):
                     if offset <= len(payload) - 4:
                         exif.append(payload[4 + offset:])
             f.seek(start + size)
+    result = {}
     for data in xmp:
-        found = _xmp_prompt(data)
-        if found:
-            return found
+        _merge_metadata(result, _xmp_metadata(data))
     for data in exif:
-        found = _exif_from_bytes(data)
-        if found:
-            return found
-    return ""
+        _merge_metadata(result, _exif_from_bytes(data))
+    return result
 
 
 def _tool(name, env, sibling_env=None):
@@ -511,15 +526,15 @@ def _color_mode(image):
             or "transparency" in image.info else "RGB")
 
 
-def _pixels(image, prompt_enabled):
+def _pixels(image, metadata_enabled):
     _require_still(image)
     # Fully load before reading metadata (some PNG metadata occurs after IDAT).
     image.load()
-    prompt = _image_prompt(image) if prompt_enabled else ""
+    metadata = _image_metadata(image) if metadata_enabled else {}
     oriented = ImageOps.exif_transpose(image)
     arr = np.array(oriented.convert(_color_mode(oriented)), dtype=np.float32)
     arr /= 255.0
-    return torch.from_numpy(arr).unsqueeze(0), prompt
+    return torch.from_numpy(arr).unsqueeze(0), metadata
 
 
 def _avif_sequence(path):
@@ -552,7 +567,7 @@ def _jxl_info_tool():
     return _tool("jxlinfo", "JXLINFO", "DJXL") or _tool("jxlinfo", "JXLINFO", "CJXL")
 
 
-def _load_avif(path, prompt_enabled, reader=_pixels):
+def _load_avif(path, metadata_enabled, reader=_pixels):
     if _avif_sequence(path):
         raise _AnimatedImage()
     _has_avif_codec()
@@ -560,7 +575,7 @@ def _load_avif(path, prompt_enabled, reader=_pixels):
         with Image.open(path) as image:
             if image.format != "AVIF":
                 raise RuntimeError("File is not AVIF.")
-            return reader(image, prompt_enabled)
+            return reader(image, metadata_enabled)
     except UnidentifiedImageError:
         decoder = _tool("avifdec", "AVIFDEC", "AVIFENC")
         if not decoder:
@@ -572,10 +587,10 @@ def _load_avif(path, prompt_enabled, reader=_pixels):
             if re.search(r"image sequence|\b(?:[2-9]|[1-9]\d+) frames\b", log, re.I):
                 raise _AnimatedImage()
             with Image.open(output) as image:
-                return reader(image, prompt_enabled)
+                return reader(image, metadata_enabled)
 
 
-def _load_jxl(path, prompt_enabled, reader=_pixels):
+def _load_jxl(path, metadata_enabled, reader=_pixels):
     decoder = _tool("djxl", "DJXL", "CJXL")
     if not decoder:
         raise RuntimeError("JPEG XL decoding requires libjxl's djxl on PATH, or DJXL set to its full path.")
@@ -599,24 +614,24 @@ def _load_jxl(path, prompt_enabled, reader=_pixels):
         if not output.is_file():
             raise RuntimeError("djxl did not create a PNG.")
         with Image.open(output) as image:
-            tensor, prompt = reader(image, prompt_enabled)
-        if prompt_enabled:
+            tensor, metadata = reader(image, metadata_enabled)
+        if metadata_enabled:
             # The original JXL is authoritative, especially for advAnim's
             # uncompressed EXIF/XMP boxes. Decoded PNG is a fallback.
-            prompt = _jxl_prompt(path) or prompt
-        return tensor, prompt
+            metadata = _merge_metadata(_jxl_metadata(path), metadata)
+        return tensor, metadata
 
 
-def _load_still(path, prompt_enabled, reader=_pixels):
+def _load_still(path, metadata_enabled, reader=_pixels):
     suffix = path.suffix.lower()
     if suffix == ".jxl":
-        return _load_jxl(path, prompt_enabled, reader)
+        return _load_jxl(path, metadata_enabled, reader)
     if suffix == ".avif":
-        return _load_avif(path, prompt_enabled, reader)
+        return _load_avif(path, metadata_enabled, reader)
     with Image.open(path) as image:
         if image.format != {".png": "PNG", ".webp": "WEBP"}[suffix]:
             raise RuntimeError(f"Incorrect file type: expected {suffix}.")
-        return reader(image, prompt_enabled)
+        return reader(image, metadata_enabled)
 
 
 def _thumbnail(value, size=384, animation=False):
@@ -727,16 +742,16 @@ class AdvLoadImagePath:
             }),
         }}
 
-    RETURN_TYPES = ("IMAGE", "MASK", "STRING", "STRING")
-    RETURN_NAMES = ("Image(s)", "Mask(s)", "+Prompt(s)", "Filename(s)")
+    RETURN_TYPES = ("IMAGE", "MASK", "METADATA", "STRING")
+    RETURN_NAMES = ("Image(s)", "Mask(s)", "Metadata", "Filename(s)")
     INPUT_IS_LIST = False
     OUTPUT_IS_LIST = (False, False, False, False)
     FUNCTION = "load"
     CATEGORY = "advAnim"
     DESCRIPTION = (
         "Load still PNG, WebP, AVIF and JPEG XL files in natural filename order. "
-        "Sequential queues one entire workflow per image, mask, positive prompt and filename. "
-        "Single loads one still image, its mask, positive prompt and filename without extension."
+        "Sequential queues one entire workflow per image, mask, generation metadata and filename. "
+        "Single loads one still image, its mask, generation metadata and filename without extension."
     )
 
     @classmethod
@@ -758,13 +773,13 @@ class AdvLoadImagePath:
         if path.suffix.lower() not in EXTENSIONS:
             raise RuntimeError(f"Load Image: Unsupported image type: {path.name}")
         try:
-            image, prompt = _load_still(path, True)
+            image, metadata = _load_still(path, True)
         except _AnimatedImage as exc:
             raise RuntimeError(f"Load Image: Animated input is not supported: {path.name}") from exc
         except Exception as exc:
             raise RuntimeError(f"Load Image: Failed to load {path.name}: {exc}") from exc
         print(f"[advAnim Load Image(s)] Loaded: {path.name}", flush=True)
-        return image, _alpha_mask(image), prompt if isinstance(prompt, str) else "", path.stem
+        return image, _alpha_mask(image), metadata, path.stem
 
 
 _register_path_browser()
