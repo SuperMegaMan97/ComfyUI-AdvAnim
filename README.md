@@ -1,5 +1,16 @@
 # ComfyUI-AdvAnim
 
+<table>
+  <tr>
+    <td width="100%" valign="middle"><h1>ComfyUI-AdvAnim</h1></td>
+    <td valign="middle" nowrap>
+      <a href="https://ko-fi.com/supermegaman">
+        <img src="https://img.shields.io/badge/Ko--fi-F16061?style=flat&logo=ko-fi&logoColor=white" alt="Ko-fi" height="24" />
+      </a>
+    </td>
+  </tr>
+</table>
+
 <p align="center">
   <img src="icon.webp" alt="ComfyUI-AdvAnim icon" width="256" />
 </p>
